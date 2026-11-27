@@ -261,7 +261,7 @@ public final class MainActivity extends Activity {
     void refresh() {
         if (isFinishing() || isDestroyed() || ui == null) return;
         if (masonry != null) updateGrid();
-        if (drawer != null && !drawerSection.equals("settings")) showDrawer(drawerSection);
+        if (drawer != null && drawer.isShowing() && !drawerSection.equals("settings")) showDrawer(drawerSection);
     }
     @Override public void onBackPressed() {
         if (!selected.isEmpty()) { selected.clear(); updateGrid(); }
