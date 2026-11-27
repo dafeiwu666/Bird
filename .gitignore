@@ -1,0 +1,8 @@
+android/build/
+node_modules/
+*.p12
+*.jks
+*.keystore
+*.apk
+*.idsig
+local.properties

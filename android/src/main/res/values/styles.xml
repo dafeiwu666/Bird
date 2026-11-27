@@ -1,0 +1,31 @@
+<resources>
+    <style name="BirdTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans</item><item name="android:colorAccent">#A5BCFF</item>
+        <item name="android:statusBarColor">#222637</item><item name="android:navigationBarColor">#222637</item>
+        <item name="android:windowLightStatusBar">false</item><item name="android:windowLightNavigationBar">false</item>
+        <item name="android:alertDialogTheme">@style/BirdDialog</item><item name="android:windowBackground">#222637</item><item name="android:windowActionModeOverlay">true</item>
+    </style>
+    <style name="BirdDialog" parent="android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorBackground">#242E49</item>
+        <item name="android:colorAccent">#AEC2FF</item>
+        <item name="android:backgroundDimAmount">0.62</item>
+    </style>
+    <style name="BirdDrawer" parent="android:style/Theme.Material.Dialog.NoActionBar">
+        <item name="android:windowBackground">#2C3147</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:colorAccent">#AEC2FF</item>
+    </style>
+    <style name="BirdShareTheme" parent="android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">#A5BCFF</item>
+    </style>
+    <style name="BirdLightbox" parent="@style/BirdTheme">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:backgroundDimEnabled">true</item>
+        <item name="android:backgroundDimAmount">0.88</item>
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:statusBarColor">#11131B</item>
+        <item name="android:navigationBarColor">#11131B</item>
+    </style>
+</resources>

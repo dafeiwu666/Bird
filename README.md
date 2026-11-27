@@ -1,0 +1,23 @@
+# Bird
+
+Bird 是 Android 素材收集和整理工具。应用保留导入文件的独立副本，可通过普通文件夹、智能文件夹、标签和标签组归类。
+
+## 安装和更新
+
+从 [GitHub Releases](https://github.com/dafeiwu666/Bird/releases) 下载 Bird APK。已有版本可以直接覆盖安装。在应用里，“工具栏 → 设置 → 检查更新”会读取同一地址的正式发行版。
+
+从其他应用的 Android 系统分享菜单选择“收藏到 Bird”。Bird 按设置的秒数匹配系统图库内保存的照片；默认匹配分享后保存的第一张。需要记录来源时，分享应用须通过 Android 同时提供标题或网址。卸载 Android 应用会删除 Bird 的内部素材库。
+
+## Eagle 互导
+
+使用 `.birdpack` 交换包在 Bird 和桌面 Eagle 插件之间传输。插件源码位于 `eagle-plugin/`，在该目录运行 `npm ci --omit=dev` 后，可将整目录作为 Eagle 插件导入。
+
+## Android 构建
+
+需要 Windows PowerShell、JDK、Android SDK Platform 35 和 Build Tools 35.0.0。在环境变量 `BIRD_KEYSTORE_PASSWORD` 中设置签名口令：
+
+```powershell
+.\android\build.ps1 -Sdk 'D:\Android\Sdk' -KeyStore 'D:\private\bird.p12'
+```
+
+升级包需沿用原签名、提高 Android `versionCode`，并将版本推送为 `vX.Y.Z` 正式发行版，上传签名后的 `Bird-X.Y.Z.apk` 附件。签名密钥保存在仓库外。
