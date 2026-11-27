@@ -40,7 +40,7 @@ final class ReleaseUpdates {
                 String apk = RELEASES + "download/" + tag + "/Bird-" + version + ".apk";
                 done(activity, progress, () -> {
                     if (!newer) message(activity, "已是最新版本", "当前安装 Bird " + current.versionName);
-                    else new AlertDialog.Builder(activity).setTitle("发现 Bird " + version)
+                    else activity.ui.alert().setTitle("发现 Bird " + version)
                             .setMessage("当前版本 " + current.versionName + "。覆盖安装会保留 Bird 素材库。")
                             .setNegativeButton("取消", null)
                             .setPositiveButton("下载更新", (d, n) -> download(activity, apk, version)).show();
@@ -82,10 +82,10 @@ final class ReleaseUpdates {
             install(activity);
             return;
         }
-        new AlertDialog.Builder(activity).setTitle("允许 Bird 安装更新")
+        activity.ui.alert().setTitle("允许 Bird 安装更新")
                 .setMessage("请在 Android 设置中允许 Bird 安装应用，返回后点「安装」。")
                 .setNegativeButton("取消", null).setPositiveButton("前往设置", (d, n) -> {
-                    new AlertDialog.Builder(activity).setTitle("更新已下载")
+                    activity.ui.alert().setTitle("更新已下载")
                             .setMessage("授权后可覆盖安装。").setNegativeButton("取消", null)
                             .setPositiveButton("安装", (dialog, button) -> installWhenAllowed(activity)).show();
                     try { activity.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
@@ -170,7 +170,7 @@ final class ReleaseUpdates {
         return 0;
     }
     private static AlertDialog busy(MainActivity activity, String text) {
-        return new AlertDialog.Builder(activity).setMessage(text).setCancelable(false).show();
+        return activity.ui.alert().setMessage(text).setCancelable(false).show();
     }
     private static void done(MainActivity activity, AlertDialog progress, Runnable result) {
         activity.runOnUiThread(() -> {
@@ -185,6 +185,6 @@ final class ReleaseUpdates {
         return error instanceof IOException && error.getMessage() != null ? error.getMessage() : "暂时无法读取 GitHub 发行版。";
     }
     private static void message(MainActivity activity, String title, String body) {
-        new AlertDialog.Builder(activity).setTitle(title).setMessage(body).setPositiveButton("确定", null).show();
+        activity.ui.alert().setTitle(title).setMessage(body).setPositiveButton("确定", null).show();
     }
 }

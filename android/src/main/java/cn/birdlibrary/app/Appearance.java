@@ -1,0 +1,92 @@
+package cn.birdlibrary.app;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.graphics.ImageDecoder;
+import android.net.Uri;
+import android.view.View;
+import android.widget.ImageView;
+import java.io.*;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
+
+final class Appearance {
+    static final String WALL = "appearance_wall", DRAWER = "appearance_drawer", OPACITY = "appearance_opacity";
+    private static final String COLOR = "appearance_color";
+    private final Context context;
+    private final SharedPreferences prefs;
+    private final File image;
+    private Bitmap preview;
+    private long loaded = -1;
+
+    Appearance(Context context, SharedPreferences prefs) {
+        this.context = context;
+        this.prefs = prefs;
+        image = new File(context.getFilesDir(), "bird-background.png");
+    }
+    int background() { return prefs.getInt(COLOR, Ui.BG); }
+    void setColor(int color) { prefs.edit().putInt(COLOR, color).apply(); }
+    int percent(String key) {
+        int fallback = OPACITY.equals(key) ? 32 : 100;
+        return prefs.getInt(key, fallback);
+    }
+    void setPercent(String key, int progress) { prefs.edit().putInt(key, progress).apply(); }
+    boolean hasImage() { return image.isFile(); }
+    void bind(ImageView layer) {
+        long stamp = image.lastModified();
+        if (loaded != stamp) {
+            loaded = stamp;
+            preview = stamp == 0 ? null : Data.image(image, 1800);
+        }
+        layer.setImageBitmap(preview);
+        layer.setVisibility(preview == null ? View.GONE : View.VISIBLE);
+        layer.setAlpha(percent(OPACITY) / 100f);
+    }
+    void removeImage() throws IOException {
+        Files.deleteIfExists(image.toPath());
+    }
+    void importImage(Uri uri) throws IOException {
+        File raw = File.createTempFile("bird-background-source-", ".image", context.getCacheDir());
+        File resized = null;
+        Bitmap bitmap = null;
+        try {
+            resized = File.createTempFile("bird-background-", ".png", context.getFilesDir());
+            try (InputStream input = context.getContentResolver().openInputStream(uri);
+                 OutputStream output = new FileOutputStream(raw)) {
+                if (input == null) throw new IOException("无法打开背景图");
+                Data.copy(input, output, 48L * 1024 * 1024, null);
+            }
+            bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(raw), (decoder, info, source) -> {
+                int width = info.getSize().getWidth(), height = info.getSize().getHeight();
+                float scale = Math.min(1f, 1800f / Math.max(width, height));
+                decoder.setTargetSize(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)));
+                decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+            });
+            try (OutputStream output = new FileOutputStream(resized)) {
+                if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) throw new IOException("无法保存背景图");
+            }
+            Files.move(resized.toPath(), image.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } finally {
+            if (bitmap != null) bitmap.recycle();
+            if (resized != null) resized.delete();
+            raw.delete();
+        }
+    }
+    int tint(int token) {
+        int base = background();
+        if (base == Ui.BG) return token;
+        if (token == Ui.BG || token == Ui.PAPER || token == Ui.MINT || token == Ui.LINE || token == Ui.LIME)
+            return blend(token, base, .27f);
+        if (token == Ui.BLUE) return blend(token, base, .18f);
+        if (token == Ui.ACCENT) return blend(token, blend(base, Color.WHITE, .64f), .45f);
+        return token;
+    }
+    private static int blend(int from, int to, float amount) {
+        return Color.rgb(
+                Math.round(Color.red(from) + (Color.red(to) - Color.red(from)) * amount),
+                Math.round(Color.green(from) + (Color.green(to) - Color.green(from)) * amount),
+                Math.round(Color.blue(from) + (Color.blue(to) - Color.blue(from)) * amount));
+    }
+}

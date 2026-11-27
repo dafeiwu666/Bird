@@ -22,7 +22,7 @@ final class Organizer {
     void promptName(String title, String initial, Consumer<String> callback) {
         LinearLayout form = ui.dialogPanel();
         EditText field = ui.field(form, "名称", initial, InputType.TYPE_CLASS_TEXT);
-        AlertDialog dialog = new AlertDialog.Builder(activity).setTitle(title).setView(form).setNegativeButton("取消", null)
+        AlertDialog dialog = ui.alert().setTitle(title).setView(form).setNegativeButton("取消", null)
                 .setPositiveButton("保存", null).create();
         dialog.setOnShowListener(d -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             String name = Ui.value(field);
@@ -35,42 +35,47 @@ final class Organizer {
         List<JSONObject> catalog = records("folder");
         Set<String> locked = lockedIds();
         Map<String, Integer> counts = new HashMap<>();
-        for (JSONObject item : records("item")) if (!item.optBoolean("trashed"))
+        List<JSONObject> assets = records("item");
+        assets.removeIf(item -> item.optBoolean("trashed") || !Collections.disjoint(locked, Data.list(item, "folders")));
+        for (JSONObject item : assets)
             for (String id : Data.list(item, "folders")) counts.merge(id, 1, Integer::sum);
-        activity.section(panel, "文件夹");
-        if (catalog.isEmpty()) ui.option(panel, "新建文件夹", "按项目、主题或用途归档素材", () -> folderForm(null, ""), null);
-        catalog = sortedFolders(catalog);
-        if (db.prefs.getBoolean("hierarchy", false)) {
-            Map<String, List<JSONObject>> children = new HashMap<>();
-            for (JSONObject folder : catalog)
-                children.computeIfAbsent(folder.optString("parent"), key -> new ArrayList<>()).add(folder);
-            folderTree(panel, "", children, counts, locked, 0);
-        } else for (JSONObject folder : catalog) {
-            String id = folder.optString("id");
-            JSONObject parent = db.find(lib(), "folder", folder.optString("parent"));
-            if (parent != null && locked.contains(parent.optString("id"))) continue;
-            String sub = locked.contains(id) ? "已锁定" : counts.getOrDefault(id, 0) + " 项素材";
-            if (!folder.optString("description").isEmpty() && !locked.contains(id)) sub += " · " + folder.optString("description");
-            ui.option(panel, folderPath(id), sub, () -> withFolder(folder, () -> activity.scope(id, "", "")),
-                    () -> withFolder(folder, () -> folderMenu(folder)));
+        Set<String> valid = folderMap(catalog).keySet();
+        Map<String, List<JSONObject>> children = new HashMap<>();
+        catalog.sort(Comparator.comparing(folder -> Data.fold(folder.optString("name"))));
+        for (JSONObject folder : catalog) {
+            String parent = folder.optString("parent");
+            children.computeIfAbsent(valid.contains(parent) ? parent : "", key -> new ArrayList<>()).add(folder);
         }
-        activity.section(panel, "智能文件夹");
+        folderTree(panel, "", children, counts, locked, 0);
+        if (catalog.isEmpty()) compactHeading(panel, "文件夹", "新建普通文件夹", () -> folderForm(null, ""));
+        compactHeading(panel, "智能文件夹", "新建智能文件夹", () -> rulesDialog(Data.obj("id", Data.id())));
         List<JSONObject> smart = records("smart");
-        if (smart.isEmpty()) ui.option(panel, "新建智能文件夹", "按保存的规则自动匹配素材", () -> rulesDialog(Data.obj("id", Data.id())), null);
         for (JSONObject item : smart) {
             String id = item.optString("id");
             JSONArray rules = item.optJSONArray("rules");
-            ui.option(panel, item.optString("name"), (rules == null ? 0 : rules.length()) + " 条规则",
+            long count = assets.stream().filter(asset -> Rules.matches(asset, rules, item.optBoolean("any"))).count();
+            panel.addView(ui.compact(item.optString("name"), Long.toString(count), id.equals(activity.smart),
                     () -> activity.scope("", "", id), () -> ui.choose("智能文件夹", new String[]{"编辑规则","删除"}, index -> {
                         if (index == 0) rulesDialog(item);
                         else ui.ask("删除智能文件夹", item.optString("name"), "删除", () -> { db.remove(lib(), "smart", id); activity.refresh(); });
-                    }));
+                    })));
         }
-        activity.section(panel, "动作");
-        ui.option(panel, "新建动作", "保存常用的标签、文件夹和评分操作", () -> actionForm(null), null);
+        compactHeading(panel, "动作", "新建动作", () -> actionForm(null));
         for (JSONObject action : records("action"))
-            ui.option(panel, action.optString("name"), "", () -> actionForm(action), () ->
-                    ui.ask("删除动作", action.optString("name"), "删除", () -> { db.remove(lib(), "action", action.optString("id")); activity.refresh(); }));
+            panel.addView(ui.compact(action.optString("name"), "", false, () -> actionForm(action), () ->
+                    ui.ask("删除动作", action.optString("name"), "删除", () -> { db.remove(lib(), "action", action.optString("id")); activity.refresh(); })));
+        ui.space(panel, 6);
+    }
+    private void compactHeading(LinearLayout panel, String title, String description, Runnable action) {
+        LinearLayout header = ui.row();
+        header.setPadding(ui.dp(7), 0, 0, 0);
+        ui.grow(header, ui.text(title, 13, Ui.SUB, true));
+        TextView add = ui.button("＋", Ui.PAPER, Ui.ACCENT, action);
+        add.setContentDescription(description);
+        add.setMinHeight(0);
+        add.setPadding(0, 0, 0, 0);
+        header.addView(add, new LinearLayout.LayoutParams(ui.dp(38), ui.dp(35)));
+        panel.addView(header);
     }
     private void folderTree(LinearLayout panel, String parent, Map<String,List<JSONObject>> children,
                             Map<String,Integer> counts, Set<String> locked, int depth) {
@@ -78,23 +83,34 @@ final class Organizer {
         for (JSONObject folder : children.getOrDefault(parent, Collections.emptyList())) {
             String id = folder.optString("id");
             LinearLayout row = ui.row();
-            row.setPadding(ui.dp(Math.min(depth, 6) * 11), 0, 0, 0);
+            for (int level = 0; level < Math.min(depth, 6); level++) {
+                ui.space(row, 10);
+                View guide = new View(activity);
+                guide.setBackgroundColor(ui.color(Ui.LINE));
+                row.addView(guide, new LinearLayout.LayoutParams(ui.dp(1), -1));
+                ui.space(row, 4);
+            }
             boolean expandable = children.containsKey(id) && !locked.contains(id);
             if (expandable) {
-                TextView disclosure = ui.button(openFolders.contains(id) ? "▾" : "▸", Ui.MINT, Ui.ACCENT, () -> {
+                TextView disclosure = ui.button(openFolders.contains(id) ? "▾" : "▸", Ui.PAPER, Ui.SUB, () -> {
                     if (!openFolders.add(id)) openFolders.remove(id);
                     activity.refresh();
                 });
                 disclosure.setContentDescription("展开或折叠 " + folder.optString("name"));
-                row.addView(disclosure);
-            }
-            TextView select = ui.button(folder.optString("name") + "  " + counts.getOrDefault(id, 0), Ui.BG, Ui.TEXT,
-                    () -> withFolder(folder, () -> activity.scope(id, "", "")));
-            select.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-            select.setOnLongClickListener(v -> { withFolder(folder, () -> folderMenu(folder)); return true; });
+                disclosure.setPadding(0, 0, 0, 0);
+                disclosure.setMinHeight(0);
+                row.addView(disclosure, new LinearLayout.LayoutParams(ui.dp(25), ui.dp(36)));
+            } else ui.space(row, 25);
+            LinearLayout select = ui.compact(folder.optString("name"),
+                    locked.contains(id) ? "锁定" : Integer.toString(counts.getOrDefault(id, 0)), id.equals(activity.folder),
+                    () -> withFolder(folder, () -> activity.scope(id, "", "")),
+                    () -> withFolder(folder, () -> folderMenu(folder)));
+            View icon = new MainActivity.Mark(activity, "folders", ui.color(Ui.SUB));
+            LinearLayout.LayoutParams glyph = new LinearLayout.LayoutParams(ui.dp(16), ui.dp(16));
+            glyph.setMarginEnd(ui.dp(6));
+            select.addView(icon, 0, glyph);
             ui.grow(row, select);
             panel.addView(row);
-            ui.space(panel, 5);
             if (expandable && openFolders.contains(id)) folderTree(panel, id, children, counts, locked, depth + 1);
         }
     }
@@ -153,7 +169,7 @@ final class Organizer {
         if (folder.optString("pin").isEmpty() || activity.unlocked.contains(id)) { action.run(); return; }
         LinearLayout form = ui.dialogPanel();
         EditText password = ui.field(form, "PIN", "", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
-        new AlertDialog.Builder(activity).setTitle("解锁文件夹").setView(form).setNegativeButton("取消", null)
+        ui.alert().setTitle("解锁文件夹").setView(form).setNegativeButton("取消", null)
                 .setPositiveButton("解锁", (d, n) -> {
                     if (!folder.optString("pin").equals(pin(id, Ui.value(password)))) { ui.toast("PIN 不正确"); return; }
                     activity.unlocked.add(id);
@@ -184,7 +200,7 @@ final class Organizer {
         }
         EditText description = ui.field(form, "说明", folder.optString("description"), InputType.TYPE_CLASS_TEXT);
         EditText tags = ui.field(form, "自动标签（逗号分隔）", String.join(", ", Data.list(folder, "autoTags")), InputType.TYPE_CLASS_TEXT);
-        new AlertDialog.Builder(activity).setTitle(existing == null ? "新建文件夹" : "编辑文件夹").setView(form)
+        ui.alert().setTitle(existing == null ? "新建文件夹" : "编辑文件夹").setView(form)
                 .setNegativeButton("取消", null).setPositiveButton("保存", (d, n) -> {
                     if (!validFolder(folder, Ui.value(name), destination[0])) return;
                     Data.set(folder, "parent", destination[0]);
@@ -244,7 +260,7 @@ final class Organizer {
         Map<String, String> names = new TreeMap<>();
         Set<String> locked = lockedIds();
         for (JSONObject item : records("item"))
-            if (Collections.disjoint(locked, Data.list(item, "folders")))
+            if (!item.optBoolean("trashed") && Collections.disjoint(locked, Data.list(item, "folders")))
                 for (String tag : Data.list(item, "tags")) names.putIfAbsent(Data.fold(tag), tag);
         for (JSONObject tag : records("tag")) names.putIfAbsent(Data.fold(tag.optString("name")), tag.optString("name"));
         for (JSONObject group : records("group")) for (String tag : Data.list(group, "tags")) names.putIfAbsent(Data.fold(tag), tag);
@@ -259,7 +275,7 @@ final class Organizer {
     private void setPin(JSONObject folder) {
         LinearLayout form = ui.dialogPanel();
         EditText value = ui.field(form, "4 至 12 位数字，留空可移除 PIN", "", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
-        new AlertDialog.Builder(activity).setTitle("文件夹 PIN").setView(form)
+        ui.alert().setTitle("文件夹 PIN").setView(form)
                 .setNegativeButton("取消", null).setPositiveButton("保存", (d, n) -> {
                     String text = Ui.value(value), id = folder.optString("id");
                     if (!text.isEmpty() && !text.matches("[0-9]{4,12}")) { ui.toast("请输入 4 至 12 位数字"); return; }
@@ -316,11 +332,11 @@ final class Organizer {
         Set<String> seen = new HashSet<>();
         for (JSONObject group : records("group")) {
             String groupName = group.optString("name");
-            ui.option(panel, groupName, "标签组 · " + Data.list(group, "tags").size() + " 个标签",
+            panel.addView(ui.compact(groupName, Integer.toString(Data.list(group, "tags").size()), true,
                     () -> groupForm(group), () -> ui.choose(groupName, new String[]{"编辑标签组","移除标签组"}, index -> {
                         if (index == 0) groupForm(group);
                         else ui.ask("移除标签组", groupName, "移除", () -> { db.remove(lib(), "group", group.optString("id")); activity.refresh(); });
-                    }));
+                    })));
             for (String tag : Data.list(group, "tags")) {
                 seen.add(Data.fold(tag));
                 tagRow(panel, tag, counts.getOrDefault(tag, 0));
@@ -331,13 +347,14 @@ final class Organizer {
         for (String tag : counts.keySet()) if (!seen.contains(Data.fold(tag))) tagRow(panel, tag, counts.get(tag));
     }
     private void tagRow(LinearLayout panel, String tag, int count) {
-        ui.option(panel, "#" + tag, count + " 项素材", () -> activity.scope("", tag, ""), () -> editTag(tag));
+        panel.addView(ui.compact("#" + tag, Integer.toString(count), tag.equals(activity.tag),
+                () -> activity.scope("", tag, ""), () -> editTag(tag)));
     }
     void newTagMenu() {
         ui.choose("新建", new String[]{"标签", "标签组"}, index -> { if (index == 0) newTag(); else groupForm(null); });
     }
-    private void newTag() { promptName("新建标签", "", name -> save("tag", Data.obj("id", Data.id(), "name", name))); }
-    private void editTag(String tag) {
+    void newTag() { promptName("新建标签", "", name -> save("tag", Data.obj("id", Data.id(), "name", name))); }
+    void editTag(String tag) {
         ui.choose("#" + tag, new String[]{"重命名或合并","移除标签"}, index -> {
             if (index == 0) promptName("重命名或合并标签", tag, newTag -> rewriteTag(tag, newTag));
             else ui.ask("移除标签", "将从素材、标签组和相关规则中移除 #" + tag, "移除", () -> rewriteTag(tag, ""));
@@ -386,9 +403,15 @@ final class Organizer {
         }
         if (!alreadyExists && !replacement.isEmpty()) writes.put("tag", Collections.singletonList(Data.obj("id", Data.id(), "name", replacement)));
         db.edit(lib(), writes, Collections.singletonMap("tag", removed));
+        String key = TagManager.favoriteKey(lib());
+        Set<String> favorite = new HashSet<>(db.prefs.getStringSet(key, Collections.emptySet()));
+        if (favorite.remove(Data.fold(old))) {
+            if (!replacement.isEmpty()) favorite.add(Data.fold(replacement));
+            db.prefs.edit().putStringSet(key, favorite).apply();
+        }
         activity.refresh();
     }
-    private void groupForm(JSONObject existing) {
+    void groupForm(JSONObject existing) {
         JSONObject group = existing == null ? Data.obj("id", Data.id()) : existing;
         LinearLayout form = ui.dialogPanel();
         EditText name = ui.field(form, "标签组名称", group.optString("name"), InputType.TYPE_CLASS_TEXT);
@@ -400,7 +423,7 @@ final class Organizer {
         form.addView(choose);
         ui.space(form, 8);
         EditText color = ui.field(form, "颜色（如 #175E4B，可留空）", group.optString("color"), InputType.TYPE_CLASS_TEXT);
-        new AlertDialog.Builder(activity).setTitle(existing == null ? "新建标签组" : "编辑标签组").setView(form)
+        ui.alert().setTitle(existing == null ? "新建标签组" : "编辑标签组").setView(form)
                 .setNegativeButton("取消", null).setPositiveButton("保存", (d, n) -> {
                     if (Ui.value(name).isEmpty()) { ui.toast("请输入标签组名称"); return; }
                     String tint = Ui.value(color);
@@ -463,7 +486,7 @@ final class Organizer {
             addRule(rule -> { rules.add(rule); editRules(record, rules, all.isChecked(), name == null ? "" : Ui.value(name)); },
                     () -> editRules(record, rules, all.isChecked(), name == null ? "" : Ui.value(name)));
         }));
-        AlertDialog.Builder builder = new AlertDialog.Builder(activity).setTitle(record == null ? "筛选素材" : "智能文件夹")
+        AlertDialog.Builder builder = ui.alert().setTitle(record == null ? "筛选素材" : "智能文件夹")
                 .setView(ui.scroll(form)).setNegativeButton("取消", null)
                 .setPositiveButton(record == null ? "应用" : "保存", (d, n) -> {
                     if (record == null) {
@@ -482,7 +505,7 @@ final class Organizer {
         hold[0] = builder.show();
     }
     private void addRule(Consumer<JSONObject> action, Runnable back) {
-        new AlertDialog.Builder(activity).setTitle("选择筛选条件").setItems(Rules.LABELS, (dialog, which) -> {
+        ui.alert().setTitle("选择筛选条件").setItems(Rules.LABELS, (dialog, which) -> {
             String field = Rules.FIELDS[which];
             if ("folder".equals(field)) {
                 List<JSONObject> folders = sortedFolders(records("folder"));
@@ -490,7 +513,7 @@ final class Organizer {
                 folders.removeIf(folder -> locked.contains(folder.optString("id")));
                 if (folders.isEmpty()) { ui.toast("没有可选择的文件夹"); back.run(); return; }
                 String[] paths = folders.stream().map(folder -> folderPath(folder.optString("id"))).toArray(String[]::new);
-                new AlertDialog.Builder(activity).setTitle("选择文件夹").setItems(paths, (d, index) ->
+                ui.alert().setTitle("选择文件夹").setItems(paths, (d, index) ->
                         action.accept(Data.obj("field", field, "value", folders.get(index).optString("id"))))
                         .setNegativeButton("返回", (d, n) -> back.run()).setOnCancelListener(d -> back.run()).show();
                 return;
@@ -499,7 +522,7 @@ final class Organizer {
             String type = "color".equals(field) ? "颜色（#RRGGBB）" : "orientation".equals(field) ? "横向 / 竖向 / 正方形" : Rules.LABELS[which];
             EditText text = ui.field(panel, type, "", InputType.TYPE_CLASS_TEXT);
             CheckBox exclude = new CheckBox(activity); exclude.setText("排除此条件"); panel.addView(exclude);
-            AlertDialog input = new AlertDialog.Builder(activity).setTitle("添加规则").setView(panel)
+            AlertDialog input = ui.alert().setTitle("添加规则").setView(panel)
                     .setNegativeButton("返回", (d, n) -> back.run()).setOnCancelListener(d -> back.run()).setPositiveButton("添加", null).create();
             input.setOnShowListener(d -> input.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
                 if (!Rules.valid(field, Ui.value(text))) { text.setError("请输入有效条件"); return; }
@@ -528,7 +551,7 @@ final class Organizer {
             });
         });
         form.addView(choose);
-        new AlertDialog.Builder(activity).setTitle(existing == null ? "新建动作" : "编辑动作").setView(form)
+        ui.alert().setTitle(existing == null ? "新建动作" : "编辑动作").setView(form)
                 .setNegativeButton("取消", null).setPositiveButton("保存", (d, n) -> {
                     String stars = Ui.value(rating);
                     if (Ui.value(name).isEmpty() || !(stars.isEmpty() || stars.matches("[0-5]"))) { ui.toast("请检查动作名称和评分"); return; }

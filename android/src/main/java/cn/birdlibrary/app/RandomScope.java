@@ -60,7 +60,7 @@ final class RandomScope {
         list(panel, "标签", "tags", tagOptions);
         list(panel, "标签组", "groups", groupOptions);
         mode(panel, "所选标签和标签组需全部符合", "tagAll");
-        new AlertDialog.Builder(activity).setTitle("随机模式筛选").setView(ui.scroll(panel))
+        ui.alert().setTitle("随机模式筛选").setView(ui.scroll(panel))
                 .setNegativeButton("关闭", null).setNeutralButton("清空随机筛选", (d,n) -> {
                     activity.db.prefs.edit().remove(key).apply();
                     activity.randomFiltersChanged();
@@ -84,7 +84,7 @@ final class RandomScope {
             Set<String> checked = new LinkedHashSet<>(Data.list(selection, field));
             boolean[] selected = new boolean[values.size()];
             for (int i = 0; i < values.size(); i++) selected[i] = checked.contains(values.get(i));
-            new AlertDialog.Builder(activity).setTitle("随机模式 · " + title)
+            ui.alert().setTitle("随机模式 · " + title)
                     .setMultiChoiceItems(options.values().toArray(new String[0]), selected, (d,n,on) -> selected[n] = on)
                     .setNegativeButton("取消", null).setPositiveButton("应用", (d,n) -> {
                         for (int i = 0; i < values.size(); i++)

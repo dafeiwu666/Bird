@@ -78,7 +78,7 @@ final class ChipPicker {
         });
         body.setFocusableInTouchMode(true);
         body.requestFocus();
-        AlertDialog dialog = new AlertDialog.Builder(activity).setTitle(title).setView(body)
+        AlertDialog dialog = ui.alert().setTitle(title).setView(body)
                 .setNegativeButton("取消", null)
                 .setPositiveButton("完成", (d,n) -> completed.accept(new ArrayList<>(chosen))).create();
         if (dialog.getWindow() != null)

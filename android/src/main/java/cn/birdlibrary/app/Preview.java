@@ -32,9 +32,10 @@ final class Preview {
     private List<String> slides;
     private int slide;
     private int generation;
-    private Bitmap slideBitmap;
-    private AnimatedImageDrawable slideAnimation;
-    private Picture slidePicture;
+    private FrameLayout slideHost;
+    private SlideFrame activeSlide;
+    private TextView slideCount;
+    private boolean moving;
     private final List<Bitmap> rendered = new ArrayList<>();
     private static final java.util.concurrent.ExecutorService MEDIA = java.util.concurrent.Executors.newFixedThreadPool(2);
     Preview(MainActivity activity, JSONObject item) {
@@ -48,6 +49,7 @@ final class Preview {
         slide = Math.max(0, slides.indexOf(id));
         dialog = new Dialog(activity, R.style.BirdLightbox);
         dialog.setOnDismissListener(d -> releaseSlide());
+        buildViewer();
         dialog.show();
         Window window = dialog.getWindow();
         if (window != null) window.setLayout(-1, -1);
@@ -58,67 +60,107 @@ final class Preview {
     }
     private void releaseSlide() {
         generation++;
-        if (slideAnimation != null) { slideAnimation.stop(); slideAnimation = null; }
-        if (slideBitmap != null) { slideBitmap.recycle(); slideBitmap = null; }
-        slidePicture = null;
+        for (int i = 0; i < slideHost.getChildCount(); i++) {
+            View view = slideHost.getChildAt(i);
+            view.animate().withEndAction(null).cancel();
+            ((SlideFrame) view).dispose();
+        }
+        slideHost.removeAllViews();
+        activeSlide = null;
     }
-    private void step(int direction) {
+    private boolean step(int direction) {
         int next = slide + direction;
         while (next >= 0 && next < slides.size()) {
             JSONObject asset = db.find(library, "item", slides.get(next));
             if (asset != null && isImage(asset)) {
-                slide = next; id = slides.get(slide); item = asset;
-                renderSlide();
-                return;
+                moving = true;
+                loadSlide(asset, next, direction);
+                return true;
             }
             next += direction;
         }
+        return false;
     }
-    private void renderSlide() {
-        releaseSlide();
-        int request = generation;
+    private void buildViewer() {
         FrameLayout root = new FrameLayout(activity) {
             private float x, y;
-            private boolean swipe;
+            private boolean swipe, dragging;
             @Override public boolean dispatchTouchEvent(MotionEvent event) {
                 int action = event.getActionMasked();
                 if (action == MotionEvent.ACTION_DOWN) {
                     x = event.getX(); y = event.getY();
-                    swipe = y > ui.dp(56) && (slidePicture == null || slidePicture.zoom == 1);
+                    swipe = !moving && activeSlide != null && y > ui.dp(56)
+                            && (activeSlide.picture == null || activeSlide.picture.zoom == 1);
+                    dragging = false;
                 }
-                if (action == MotionEvent.ACTION_POINTER_DOWN) swipe = false;
+                if (action == MotionEvent.ACTION_POINTER_DOWN) {
+                    if (dragging) { settle(); dragging = false; swipe = false; return true; }
+                    swipe = false;
+                }
+                float distance = event.getX() - x;
+                if (action == MotionEvent.ACTION_MOVE && swipe) {
+                    if (!dragging && Math.abs(distance) > ui.dp(8) && Math.abs(distance) > Math.abs(event.getY() - y) * 1.3f) {
+                        MotionEvent cancel = MotionEvent.obtain(event);
+                        cancel.setAction(MotionEvent.ACTION_CANCEL);
+                        super.dispatchTouchEvent(cancel);
+                        cancel.recycle();
+                        dragging = true;
+                        activeSlide.animate().cancel();
+                    }
+                    if (dragging) {
+                        boolean end = (distance > 0 && slide == 0) || (distance < 0 && slide == slides.size() - 1);
+                        activeSlide.setTranslationX(distance * (end ? .25f : .84f));
+                        return true;
+                    }
+                }
                 if (action == MotionEvent.ACTION_UP && swipe) {
-                    float distance = event.getX() - x;
                     if (Math.abs(distance) > ui.dp(46) && Math.abs(distance) > Math.abs(event.getY() - y) * 1.4f) {
                         MotionEvent cancel = MotionEvent.obtain(event);
                         cancel.setAction(MotionEvent.ACTION_CANCEL);
                         super.dispatchTouchEvent(cancel);
                         cancel.recycle();
-                        step(distance < 0 ? 1 : -1);
+                        if (!step(distance < 0 ? 1 : -1)) settle();
                         return true;
                     }
                 }
+                if (dragging && (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)) {
+                    solveCancelledDrag();
+                    return true;
+                }
                 return super.dispatchTouchEvent(event);
             }
+            private void solveCancelledDrag() { dragging = false; settle(); }
             @Override public boolean onTouchEvent(MotionEvent event) { return true; }
         };
-        FrameLayout stage = new FrameLayout(activity);
+        slideHost = new FrameLayout(activity);
         FrameLayout.LayoutParams imageBounds = new FrameLayout.LayoutParams(-1, -1);
         imageBounds.setMargins(ui.dp(10), ui.dp(56), ui.dp(10), ui.dp(12));
-        root.addView(stage, imageBounds);
-        TextView loading = ui.text("正在加载…", 14, Ui.TEXT, false);
-        loading.setGravity(Gravity.CENTER);
-        stage.addView(loading, new FrameLayout.LayoutParams(-1, -1));
+        root.addView(slideHost, imageBounds);
 
         LinearLayout top = ui.row();
         top.setPadding(ui.dp(14), ui.dp(4), ui.dp(8), 0);
-        ui.grow(top, ui.text((slide + 1) + " / " + slides.size(), 14, Ui.TEXT, true));
-        viewerButton(top, "ⓘ", "素材信息", this::showInfo);
-        viewerButton(top, "⋯", "素材操作", this::options);
+        slideCount = ui.text("", 14, Ui.TEXT, true);
+        ui.grow(top, slideCount);
+        viewerButton(top, "ⓘ", "素材信息", () -> { if (!moving) showInfo(); });
+        viewerButton(top, "⋯", "素材操作", () -> { if (!moving) options(); });
         viewerButton(top, "×", "关闭预览", () -> dialog.dismiss());
         root.addView(top, new FrameLayout.LayoutParams(-1, ui.dp(52), Gravity.TOP));
         dialog.setContentView(root);
-        JSONObject current = item;
+        updateCounter();
+    }
+    private void settle() {
+        if (activeSlide != null) activeSlide.animate().translationX(0).setDuration(245)
+                .setInterpolator(new android.view.animation.OvershootInterpolator(.8f)).start();
+    }
+    private void updateCounter() { slideCount.setText((slide + 1) + " / " + slides.size()); }
+    private void renderSlide() { loadSlide(item, slide, 0); }
+    private void loadSlide(JSONObject current, int position, int direction) {
+        int request = ++generation;
+        if (activeSlide == null) {
+            activeSlide = new SlideFrame();
+            activeSlide.status("正在加载…");
+            slideHost.addView(activeSlide, new FrameLayout.LayoutParams(-1, -1));
+        }
         File file = db.file(current);
         String mime = current.optString("mime");
         MEDIA.execute(() -> {
@@ -140,25 +182,69 @@ final class Preview {
                     if (pixels != null) pixels.recycle();
                     return;
                 }
-                if (pixels != null) {
-                    slideBitmap = pixels;
-                    slidePicture = new Picture(activity, pixels, current.optJSONArray("comments"),
-                            current.optInt("width"), current.optInt("height"), false, true);
-                    stage.removeAllViews();
-                    stage.addView(slidePicture, new FrameLayout.LayoutParams(-1, -1));
-                } else if (graphic != null) {
-                    ImageView image = new ImageView(activity);
-                    image.setScaleType(ImageView.ScaleType.FIT_CENTER);
-                    image.setImageDrawable(graphic);
-                    stage.removeAllViews();
-                    stage.addView(image, new FrameLayout.LayoutParams(-1, -1));
-                    if (graphic instanceof AnimatedImageDrawable) {
-                        slideAnimation = (AnimatedImageDrawable) graphic;
-                        slideAnimation.start();
-                    }
-                } else loading.setText("无法预览此图片");
+                SlideFrame next = new SlideFrame();
+                next.bind(current, pixels, graphic);
+                switchSlide(next, position, current, direction);
             });
         });
+    }
+    private void switchSlide(SlideFrame next, int position, JSONObject current, int direction) {
+        SlideFrame previous = activeSlide;
+        previous.animate().cancel();
+        activeSlide = next;
+        slide = position;
+        item = current;
+        id = current.optString("id");
+        updateCounter();
+        int width = slideHost.getWidth();
+        if (direction == 0 || width == 0 || !android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            slideHost.removeView(previous);
+            previous.dispose();
+            slideHost.addView(next, new FrameLayout.LayoutParams(-1, -1));
+            moving = false;
+            return;
+        }
+        next.setTranslationX(previous.getTranslationX() + direction * width);
+        slideHost.addView(next, new FrameLayout.LayoutParams(-1, -1));
+        android.view.animation.DecelerateInterpolator easing = new android.view.animation.DecelerateInterpolator(1.35f);
+        previous.animate().translationX(-direction * width).setDuration(240).setInterpolator(easing).start();
+        next.animate().translationX(0).setDuration(240).setInterpolator(easing).withEndAction(() -> {
+            slideHost.removeView(previous);
+            previous.dispose();
+            moving = false;
+        }).start();
+    }
+    private final class SlideFrame extends FrameLayout {
+        Picture picture;
+        Bitmap pixels;
+        AnimatedImageDrawable animation;
+        SlideFrame() { super(activity); }
+        void status(String message) {
+            TextView label = ui.text(message, 14, Ui.TEXT, false);
+            label.setGravity(Gravity.CENTER);
+            addView(label, new FrameLayout.LayoutParams(-1, -1));
+        }
+        void bind(JSONObject current, Bitmap bitmap, Drawable graphic) {
+            if (bitmap != null) {
+                pixels = bitmap;
+                picture = new Picture(activity, bitmap, current.optJSONArray("comments"),
+                        current.optInt("width"), current.optInt("height"), false, true);
+                addView(picture, new FrameLayout.LayoutParams(-1, -1));
+            } else if (graphic != null) {
+                ImageView image = new ImageView(activity);
+                image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                image.setImageDrawable(graphic);
+                addView(image, new FrameLayout.LayoutParams(-1, -1));
+                if (graphic instanceof AnimatedImageDrawable) {
+                    animation = (AnimatedImageDrawable) graphic;
+                    animation.start();
+                }
+            } else status("无法预览此图片");
+        }
+        void dispose() {
+            if (animation != null) { animation.stop(); animation = null; }
+            if (pixels != null) { pixels.recycle(); pixels = null; }
+        }
     }
     private void viewerButton(LinearLayout row, String icon, String name, Runnable action) {
         TextView button = ui.button(icon, 0x002c3147, Ui.TEXT, action);
@@ -171,7 +257,7 @@ final class Preview {
     private void showInfo() {
         infoBody = ui.dialogPanel();
         fillInfo();
-        AlertDialog info = new AlertDialog.Builder(activity).setTitle("素材信息").setView(ui.scroll(infoBody))
+        AlertDialog info = ui.alert().setTitle("素材信息").setView(ui.scroll(infoBody))
                 .setPositiveButton("关闭", null).create();
         info.setOnDismissListener(d -> infoBody = null);
         info.show();
@@ -186,7 +272,7 @@ final class Preview {
         metadata();
     }
     void show() {
-        dialog = new Dialog(activity, R.style.BirdTheme);
+        dialog = new Dialog(activity, R.style.BirdDetail);
         dialog.setOnDismissListener(d -> {
             if (player != null) player.stopPlayback();
             for (Bitmap bitmap : rendered) if (!bitmap.isRecycled()) bitmap.recycle();
@@ -431,7 +517,7 @@ final class Preview {
         RatingBar stars = new RatingBar(activity);
         stars.setNumStars(5); stars.setStepSize(1); stars.setRating(item.optInt("rating"));
         form.addView(stars, new LinearLayout.LayoutParams(-2, -2));
-        new AlertDialog.Builder(activity).setTitle("编辑素材").setView(ui.scroll(form)).setNegativeButton("取消", null)
+        ui.alert().setTitle("编辑素材").setView(ui.scroll(form)).setNegativeButton("取消", null)
                 .setPositiveButton("保存", (d, n) -> {
                     if (Ui.value(name).isEmpty()) { ui.toast("名称不能为空"); return; }
                     String url = Ui.value(link);
@@ -504,7 +590,7 @@ final class Preview {
     private void comment(JSONObject entry, int index) {
         LinearLayout form = ui.dialogPanel();
         EditText content = ui.field(form, "批注", entry.optString("annotation"), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
-        new AlertDialog.Builder(activity).setTitle(index < 0 ? "新建批注" : "编辑批注").setView(form)
+        ui.alert().setTitle(index < 0 ? "新建批注" : "编辑批注").setView(form)
                 .setNegativeButton("取消", null).setPositiveButton("保存", (d, n) -> {
                     if (Ui.value(content).isEmpty()) { ui.toast("请输入批注内容"); return; }
                     List<JSONObject> comments = Data.objects(item.optJSONArray("comments"));
@@ -524,7 +610,7 @@ final class Preview {
         hint.setPadding(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(8));
         layout.addView(hint);
         layout.addView(picture, new LinearLayout.LayoutParams(-1, ui.dp(Math.min(540, activity.getResources().getConfiguration().screenHeightDp * .64f))));
-        AlertDialog.Builder builder = new AlertDialog.Builder(activity).setTitle(crop ? "裁剪图片" : selection ? "框选批注" : item.optString("name"))
+        AlertDialog.Builder builder = ui.alert().setTitle(crop ? "裁剪图片" : selection ? "框选批注" : item.optString("name"))
                 .setView(layout).setNegativeButton("关闭", null).setOnDismissListener(d -> bitmap.recycle());
         if (selection) builder.setPositiveButton(crop ? "另存为新素材" : "写批注", (d, n) -> {
             RectF rect = picture.selection;
