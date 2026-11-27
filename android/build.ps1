@@ -30,8 +30,9 @@ Run (Join-Path $tools 'aapt2.exe') @('link','-o',$base,'-I',$jar,'--manifest',(J
 $javaFiles = @((Get-ChildItem -Path (Join-Path $src 'java'),$generated -Recurse -File -Filter '*.java').FullName)
 $boot = (Join-Path $tools 'core-lambda-stubs.jar') + [IO.Path]::PathSeparator + $jar
 Run 'javac.exe' (@('-encoding','UTF-8','-source','8','-target','8','-Xlint:-options','-bootclasspath',$boot,'-d',$compiled) + $javaFiles)
-$classFiles = @((Get-ChildItem -LiteralPath $compiled -Recurse -File -Filter '*.class').FullName)
-Run (Join-Path $tools 'd8.bat') (@('--release','--min-api','30','--lib',$jar,'--output',$dex) + $classFiles)
+$classesJar = Join-Path $BuildDir 'classes.jar'
+Run 'jar.exe' @('cf',$classesJar,'-C',$compiled,'.')
+Run (Join-Path $tools 'd8.bat') @('--release','--min-api','30','--lib',$jar,'--output',$dex,$classesJar)
 Copy-Item -LiteralPath $base -Destination $full -Force
 Push-Location -LiteralPath $dex
 try {

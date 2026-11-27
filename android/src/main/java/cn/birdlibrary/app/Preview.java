@@ -94,8 +94,9 @@ final class Preview {
     }
     private void buildViewer() {
         FrameLayout root = new FrameLayout(activity) {
-            private float x, y, rawX, rawY, angle, distance;
-            private boolean swipe, dragging, multi, held;
+            private float x, y, rawX, rawY, angle, distance, lastX, lastY;
+            private boolean swipe, dragging, multi, held, pan;
+            private final HoldRing holdRing = new HoldRing(ui);
             private final Runnable hold = () -> {
                 if (moving || activeSlide == null || !activeSlide.hits(x, y)) return;
                 held = true;
@@ -106,33 +107,45 @@ final class Preview {
                 int action = event.getActionMasked();
                 if (action == MotionEvent.ACTION_DOWN) {
                     x = event.getX(); y = event.getY(); rawX = event.getRawX(); rawY = event.getRawY();
-                    swipe = !moving && activeSlide != null && y > ui.dp(52)
-                            && (activeSlide.picture == null ? activeSlide.zoom <= 1.015f : activeSlide.picture.zoom <= 1.015f);
+                    boolean imageArea = !moving && activeSlide != null && y > ui.dp(52);
+                    swipe = imageArea && activeSlide.zoom <= 1.015f;
+                    pan = imageArea && activeSlide.zoom > 1.015f && activeSlide.hits(x, y);
                     dragging = multi = held = false;
-                    if (!moving && y > ui.dp(52) && activeSlide != null && activeSlide.hits(x, y)) postDelayed(hold, 1400);
+                    lastX = x;
+                    lastY = y;
+                    if (imageArea && activeSlide.hits(x, y)) holdRing.start(this, rawX, rawY, 240, 880, hold);
                 }
                 if (action == MotionEvent.ACTION_POINTER_DOWN) {
-                    removeCallbacks(hold);
+                    holdRing.cancel();
                     multi = true;
-                    swipe = false;
+                    pan = swipe = false;
                     if (dragging) { settle(); dragging = false; }
                     if (event.getPointerCount() == 2) {
                         angle = angle(event);
                         distance = distance(event);
                     }
                 }
+                if (action == MotionEvent.ACTION_POINTER_UP) {
+                    distance = 0;
+                }
                 if (action == MotionEvent.ACTION_MOVE && multi && event.getPointerCount() == 2 && !moving && activeSlide != null) {
                     float next = angle(event);
                     float turn = (next - angle + 540) % 360 - 180;
                     float nextDistance = distance(event);
-                    activeSlide.rotate(turn, distance <= 0 ? 1 : nextDistance / distance);
+                    if (distance > 0) activeSlide.transform(turn, nextDistance / distance);
                     angle = next;
                     distance = nextDistance;
                 }
                 float dx = event.getX() - x, dy = event.getY() - y;
-                if (action == MotionEvent.ACTION_MOVE && Math.hypot(dx, dy) > ui.dp(7)) removeCallbacks(hold);
+                if (action == MotionEvent.ACTION_MOVE && Math.hypot(dx, dy) > ui.dp(7)) holdRing.cancel();
                 if (held) {
                     if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) held = false;
+                    return true;
+                }
+                if (action == MotionEvent.ACTION_MOVE && pan && Math.hypot(dx, dy) > ui.dp(7)) {
+                    activeSlide.pan(event.getX() - lastX, event.getY() - lastY);
+                    lastX = event.getX();
+                    lastY = event.getY();
                     return true;
                 }
                 if (action == MotionEvent.ACTION_MOVE && swipe) {
@@ -149,7 +162,7 @@ final class Preview {
                     }
                 }
                 if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-                    removeCallbacks(hold);
+                    holdRing.cancel();
                     if (dragging) {
                         if (action != MotionEvent.ACTION_UP || Math.abs(dx) <= ui.dp(44) || !step(dx < 0 ? 1 : -1)) settle();
                         return true;
@@ -176,7 +189,7 @@ final class Preview {
                 return (float) Math.hypot(e.getX(1) - e.getX(0), e.getY(1) - e.getY(0));
             }
             @Override public boolean onTouchEvent(MotionEvent event) { return true; }
-            @Override protected void onDetachedFromWindow() { removeCallbacks(hold); super.onDetachedFromWindow(); }
+            @Override protected void onDetachedFromWindow() { holdRing.cancel(); super.onDetachedFromWindow(); }
         };
         slideHost = new FrameLayout(activity);
         FrameLayout.LayoutParams imageBounds = new FrameLayout.LayoutParams(-1, -1);
@@ -331,7 +344,7 @@ final class Preview {
             if (bitmap != null) {
                 pixels = bitmap;
                 picture = new Picture(activity, bitmap, asset.optJSONArray("comments"),
-                        asset.optInt("width"), asset.optInt("height"), false, true);
+                        asset.optInt("width"), asset.optInt("height"), false, false);
                 media = picture;
             } else if (graphic != null) {
                 ImageView image = new ImageView(activity);
@@ -357,15 +370,20 @@ final class Preview {
             image.getImageMatrix().mapRect(area);
             return area.contains(point[0],point[1]);
         }
-        void rotate(float turn, float factor) {
+        void transform(float turn, float factor) {
             if (media == null) return;
             rotation = (rotation + turn) % 360f;
+            zoom = Math.max(.25f, Math.min(7, zoom * factor));
             media.setRotation(rotation);
-            if (picture == null) {
-                zoom = Math.max(1, Math.min(7, zoom * factor));
-                media.setScaleX(zoom);
-                media.setScaleY(zoom);
-            }
+            media.setScaleX(zoom);
+            media.setScaleY(zoom);
+            pan(0, 0);
+        }
+        void pan(float dx, float dy) {
+            float limitX = getWidth() * Math.max(0, zoom - 1) / 2f;
+            float limitY = getHeight() * Math.max(0, zoom - 1) / 2f;
+            media.setTranslationX(Math.max(-limitX, Math.min(limitX, media.getTranslationX() + dx)));
+            media.setTranslationY(Math.max(-limitY, Math.min(limitY, media.getTranslationY() + dy)));
         }
         void play() { if (animation != null) animation.start(); }
         void pause() { if (animation != null) animation.stop(); }
@@ -384,20 +402,40 @@ final class Preview {
     }
     private LinearLayout infoBody;
     private void showInfo() {
-        infoBody = ui.dialogPanel();
+        Dialog info = new Dialog(activity, R.style.BirdDrawer);
+        LinearLayout panel = ui.column();
+        panel.setPadding(ui.dp(8), ui.dp(7), ui.dp(8), ui.dp(9));
+        ui.floatingSurface(panel);
+        LinearLayout header = ui.row();
+        ui.grow(header, ui.text("素材信息", 16, Ui.TEXT, true));
+        header.addView(ui.button("关闭", Ui.MINT, Ui.ACCENT, info::dismiss));
+        panel.addView(header);
+        ui.separator(panel);
+        infoBody = ui.column();
+        ui.grow(panel, ui.scroll(infoBody));
         fillInfo();
-        AlertDialog info = ui.alert().setTitle("素材信息").setView(ui.scroll(infoBody))
-                .setPositiveButton("关闭", null).create();
+        info.setContentView(panel);
         info.setOnDismissListener(d -> infoBody = null);
         info.show();
+        Window window = info.getWindow();
+        Rect visible = new Rect();
+        slideHost.getWindowVisibleDisplayFrame(visible);
+        window.setGravity(Gravity.TOP | Gravity.LEFT);
+        window.setLayout(Math.min(ui.dp(320), visible.width() - ui.dp(20)),
+                Math.min(ui.dp(570), visible.height() - ui.dp(57)));
+        WindowManager.LayoutParams attrs = window.getAttributes();
+        attrs.x = visible.left + ui.dp(10);
+        attrs.y = visible.top + ui.dp(53);
+        window.setAttributes(attrs);
+        window.setDimAmount(.12f);
     }
     private void fillInfo() {
         infoBody.removeAllViews();
         content = infoBody;
-        content.addView(ui.text(item.optString("name", "未命名"), 23, Ui.TEXT, true));
+        content.addView(ui.text(item.optString("name", "未命名"), 18, Ui.TEXT, true));
         content.addView(ui.text(describe(), 13, Ui.SUB, false));
         ui.space(content, 12);
-        ui.option(content, "编辑信息", "", this::edit, null);
+        content.addView(ui.compact("编辑信息", "", false, this::edit, null));
         metadata();
     }
     void show() {
@@ -423,8 +461,9 @@ final class Preview {
         JSONObject newest = db.find(library, "item", id);
         if (newest != null) item = newest;
         LinearLayout root = ui.column();
-        root.setBackgroundColor(Ui.BG);
+        root.setBackgroundColor(ui.color(Ui.BG));
         LinearLayout top = ui.row();
+        ui.floatingSurface(top);
         top.setPadding(ui.dp(12), ui.dp(8), ui.dp(15), ui.dp(8));
         top.addView(ui.button("‹ 返回", Ui.MINT, Ui.ACCENT, () -> dialog.dismiss()));
         ui.space(top, 13);

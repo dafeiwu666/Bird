@@ -12,9 +12,10 @@
         <item name="android:windowAnimationStyle">@style/BirdPopupMotion</item>
     </style>
     <style name="BirdDrawer" parent="android:style/Theme.Material.Dialog.NoActionBar">
-        <item name="android:windowBackground">#2C3147</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
         <item name="android:windowNoTitle">true</item>
-        <item name="android:windowAnimationStyle">@style/BirdDrawerMotion</item>
+        <item name="android:windowIsFloating">false</item>
+        <item name="android:windowAnimationStyle">@style/BirdPopupMotion</item>
         <item name="android:colorAccent">#AEC2FF</item>
     </style>
     <style name="BirdShareTheme" parent="android:style/Theme.Material.Dialog.Alert">

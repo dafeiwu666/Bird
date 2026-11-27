@@ -23,6 +23,7 @@ import java.util.concurrent.Executors;
 public final class MainActivity extends Activity {
     private static final int PICK = 11, IMPORT_PACK = 12, EXPORT_PACK = 13, EXPORT_FILE = 14, REPLACE_FILE = 15,
             PICK_TREE = 16, EXPORT_CSV = 17, PICK_BACKGROUND = 18;
+    private static final String PICK_IMAGES = "android.provider.action.PICK_IMAGES";
     private static final int UNFILED = 1, UNTAGGED = 2, TRASH = 6;
     private static final String[] VIEWS = {"全部", "未分类", "未标签", "高评分", "重复文件", "相似图片", "回收站"};
     private static final int MANUAL_ORDER = 7;
@@ -37,7 +38,11 @@ public final class MainActivity extends Activity {
     boolean anyFilters;
     int view, order;
     private LinearLayout root;
-    private FrameLayout content;
+    private FrameLayout content, pageHost, page, outgoingPage;
+    private Insets safe = Insets.NONE;
+    private int keyboardBottom;
+    private LinearLayout searchBar;
+    private View addButton;
     private ImageView backgroundLayer;
     private LinearLayout selectionBar;
     private EditText searchInput;
@@ -56,6 +61,7 @@ public final class MainActivity extends Activity {
     private GalleryMasonry masonry;
     private FrameLayout gridFrame;
     private View empty;
+    private String emptyMessage;
     private List<JSONObject> displayed = new ArrayList<>();
     final Set<String> selected = new LinkedHashSet<>();
     final Set<String> unlocked = new HashSet<>();
@@ -78,9 +84,13 @@ public final class MainActivity extends Activity {
         appearance = new Appearance(this, db.prefs);
         ui.appearance = appearance;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
-        getWindow().setStatusBarColor(Ui.BG);
-        getWindow().setNavigationBarColor(Ui.BG);
-        getWindow().getDecorView().setSystemUiVisibility(0);
+        Window window = getWindow();
+        window.setDecorFitsSystemWindows(false);
+        window.setStatusBarColor(Color.TRANSPARENT);
+        window.setNavigationBarColor(Color.TRANSPARENT);
+        window.setNavigationBarContrastEnforced(false);
+        window.getDecorView().getWindowInsetsController().setSystemBarsAppearance(0,
+                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
         library = db.active();
         organizer = new Organizer(this);
         order = Math.max(0, Math.min(ORDERS.length - 1, db.prefs.getInt("order", 0)));
@@ -130,61 +140,93 @@ public final class MainActivity extends Activity {
     @Override protected void onDestroy() { inputHandler.removeCallbacksAndMessages(null); previews.shutdownNow(); super.onDestroy(); }
 
     void render() {
+        if (root == null) {
+            root = ui.column();
+            root.setFocusableInTouchMode(true);
+            setContentView(root);
+            content = new FrameLayout(this);
+            ui.grow(root, content);
+            backgroundLayer = new ImageView(this);
+            backgroundLayer.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            backgroundLayer.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            content.addView(backgroundLayer, new FrameLayout.LayoutParams(-1, -1));
+            pageHost = new FrameLayout(this);
+            content.addView(pageHost, new FrameLayout.LayoutParams(-1, -1));
+            mountHandle();
+            content.setOnApplyWindowInsetsListener((v, insets) -> {
+                safe = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                keyboardBottom = insets.getInsets(WindowInsets.Type.ime()).bottom;
+                pageHost.setPadding(safe.left, safe.top, safe.right, Math.max(safe.bottom, keyboardBottom));
+                placeHandle();
+                placeAddButton();
+                return WindowInsets.CONSUMED;
+            });
+            content.requestApplyInsets();
+        }
+        if (outgoingPage != null) {
+            outgoingPage.animate().cancel();
+            pageHost.removeView(outgoingPage);
+            outgoingPage = null;
+        }
+        FrameLayout previous = page;
+        if (previous != null) previous.animate().cancel();
         tagManager = null;
         masonry = null;
         gridFrame = null;
         empty = null;
+        emptyMessage = null;
+        searchBar = null;
         searchInput = null;
-        root = ui.column();
-        root.setFocusableInTouchMode(true);
-        setContentView(root);
-        content = new FrameLayout(this);
-        ui.grow(root, content);
-        backgroundLayer = new ImageView(this);
-        backgroundLayer.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        backgroundLayer.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        content.addView(backgroundLayer, new FrameLayout.LayoutParams(-1, -1));
-        applyAppearance();
+        if (addButton != null) content.removeView(addButton);
+        addButton = null;
+        page = new FrameLayout(this);
+        pageHost.addView(page, new FrameLayout.LayoutParams(-1, -1));
         if (tagsPage) showTagManager();
-        else if (helpPage) HelpPage.show(this, content, () -> { helpPage = false; render(); });
+        else if (helpPage) HelpPage.show(this, page, () -> { helpPage = false; render(); });
         else assets();
-        mountHandle();
+        if (previous != null && android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            FrameLayout incoming = page;
+            outgoingPage = previous;
+            previous.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            ui.enter(incoming, 5);
+            previous.animate().alpha(0f).setDuration(160).withEndAction(() -> {
+                pageHost.removeView(previous);
+                if (outgoingPage == previous) outgoingPage = null;
+            }).start();
+        } else if (previous != null) pageHost.removeView(previous);
+        applyAppearance();
+        placeHandle();
         root.requestFocus();
         updateOpenDrawer();
     }
     private void mountHandle() {
         FrameLayout toggle = new FrameLayout(this);
         handle = toggle;
-        toggle.setBackground(ui.bg(Ui.MINT, 22, Ui.LINE));
+        toggle.setElevation(ui.dp(8));
         toggle.setContentDescription("打开工具栏");
         toggle.setFocusable(true);
         toggle.setOnClickListener(v -> { if (drawer != null && drawer.isShowing()) closeDrawer(); else showDrawer(""); });
         FrameLayout.LayoutParams icon = new FrameLayout.LayoutParams(ui.dp(21), ui.dp(21), Gravity.CENTER);
         toggle.addView(new Mark(this, "sliders", ui.color(Ui.ACCENT)), icon);
-        FrameLayout.LayoutParams position = new FrameLayout.LayoutParams(ui.dp(36), ui.dp(36), Gravity.TOP | Gravity.LEFT);
-        position.setMargins(ui.dp(6), ui.dp(5), 0, 0);
+        FrameLayout.LayoutParams position = new FrameLayout.LayoutParams(ui.dp(45), ui.dp(45), Gravity.TOP | Gravity.LEFT);
         content.addView(toggle, position);
         content.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> placeHandle());
         toggle.setOnTouchListener(new View.OnTouchListener() {
-            private float x, y, left, top;
+            private float x, y, top;
             private boolean dragging;
             @Override public boolean onTouch(View v, MotionEvent event) {
                 switch (event.getActionMasked()) {
                     case MotionEvent.ACTION_DOWN:
-                        x = event.getRawX(); y = event.getRawY(); left = toggle.getX(); top = toggle.getY(); dragging = false;
+                        x = event.getRawX(); y = event.getRawY(); top = toggle.getY(); dragging = false;
                         return true;
                     case MotionEvent.ACTION_MOVE:
                         float dx = event.getRawX() - x, dy = event.getRawY() - y;
                         if (Math.hypot(dx, dy) > ViewConfiguration.get(MainActivity.this).getScaledTouchSlop()) dragging = true;
-                        if (dragging) {
-                            toggle.setX(clamp(left + dx, ui.dp(6), content.getWidth() - toggle.getWidth() - ui.dp(6)));
-                            toggle.setY(clamp(top + dy, ui.dp(5), content.getHeight() - toggle.getHeight() - ui.dp(5)));
-                        }
+                        if (dragging) toggle.setY(clamp(top + dy, handleTop(), handleTop() + handleTravel()));
                         return true;
                     case MotionEvent.ACTION_UP:
                         if (dragging) {
-                            appearance.setPosition(Appearance.HANDLE_X, (toggle.getX() - ui.dp(6)) / Math.max(1, handleTravel(true)));
-                            appearance.setPosition(Appearance.HANDLE_Y, (toggle.getY() - ui.dp(5)) / Math.max(1, handleTravel(false)));
+                            appearance.setPosition(Appearance.HANDLE_Y, (toggle.getY() - handleTop()) / Math.max(1, handleTravel()));
                         } else toggle.performClick();
                         return true;
                     case MotionEvent.ACTION_CANCEL: placeHandle(); return true;
@@ -193,28 +235,47 @@ public final class MainActivity extends Activity {
             }
         });
     }
-    private int handleTravel(boolean horizontal) {
-        return Math.max(0, horizontal ? content.getWidth() - ui.dp(48) : content.getHeight() - ui.dp(46));
+    private int handleTop() { return safe.top + ui.dp(56); }
+    private int handleTravel() {
+        return Math.max(0, content.getHeight() - Math.max(safe.bottom, keyboardBottom) - ui.dp(54) - handleTop());
     }
     private void placeHandle() {
-        if (handle == null) return;
-        handle.setX(ui.dp(6) + handleTravel(true) * appearance.position(Appearance.HANDLE_X, 0));
-        handle.setY(ui.dp(5) + handleTravel(false) * appearance.position(Appearance.HANDLE_Y, 0));
+        handle.setX(safe.left + ui.dp(12));
+        handle.setY(handleTop() + handleTravel() * appearance.position(Appearance.HANDLE_Y, 0));
+        handle.setVisibility(keyboardBottom > safe.bottom ? View.GONE : View.VISIBLE);
     }
     private static float clamp(float value, float min, float max) { return Math.max(min, Math.min(max, value)); }
     private void applyAppearance() {
         root.setBackgroundColor(appearance.background());
         appearance.bind(backgroundLayer);
-        getWindow().setStatusBarColor(ui.color(Ui.BG));
-        getWindow().setNavigationBarColor(ui.color(Ui.BG));
-        if (handle != null) handle.setBackground(ui.bg(Ui.MINT, 22, Ui.LINE));
+        int toolbarOpacity = appearance.percent(Appearance.TOOLBAR_OPACITY);
+        handle.setBackground(ui.bgAlpha(Ui.MINT, 24, Ui.LINE, toolbarOpacity));
+        if (addButton != null) addButton.setBackground(ui.bgAlpha(Ui.MINT, 26, Ui.LINE, toolbarOpacity));
+        if (searchBar != null) searchBar.setBackground(ui.bgAlpha(Ui.PAPER, 14, Ui.LINE,
+                appearance.percent(Appearance.SEARCH_OPACITY)));
+    }
+    private void mountAddButton() {
+        TextView button = ui.button("＋", Ui.MINT, Ui.TEXT, this::pickPhotos);
+        button.setTextSize(27);
+        button.setPadding(0, 0, 0, 0);
+        button.setContentDescription("从相册导入");
+        button.setElevation(ui.dp(9));
+        addButton = button;
+        content.addView(button, new FrameLayout.LayoutParams(ui.dp(51), ui.dp(51), Gravity.BOTTOM | Gravity.RIGHT));
+        placeAddButton();
+    }
+    private void placeAddButton() {
+        if (addButton == null) return;
+        addButton.setTranslationX(-safe.right - ui.dp(14));
+        addButton.setTranslationY(-safe.bottom - ui.dp(14));
+        addButton.setVisibility(keyboardBottom > safe.bottom || !selected.isEmpty() || view == TRASH ? View.GONE : View.VISIBLE);
     }
     private void showTagManager() {
         LinearLayout page = ui.column();
         page.setPadding(ui.dp(6), ui.dp(6), ui.dp(6), ui.dp(7));
-        content.addView(page, new FrameLayout.LayoutParams(-1, -1));
+        this.page.addView(page, new FrameLayout.LayoutParams(-1, -1));
         LinearLayout bar = ui.row();
-        bar.setPadding(ui.dp(43), 0, 0, 0);
+        bar.setPadding(ui.dp(6), 0, 0, 0);
         bar.setBackground(ui.bg(Ui.PAPER, 12, 0));
         TextView back = ui.button("‹", Ui.PAPER, Ui.ACCENT, () -> { tagsPage = false; render(); });
         back.setContentDescription("返回素材库");
@@ -238,13 +299,14 @@ public final class MainActivity extends Activity {
     }
     private void showDrawer(String screen) {
         boolean opening = drawer == null || !drawer.isShowing();
+        boolean changedSection = !screen.equals(drawerSection);
         if (opening) {
             drawer = new Dialog(this, R.style.BirdDrawer);
             drawerScroll = new ScrollView(this);
             drawerScroll.setFillViewport(true);
             drawer.setContentView(drawerScroll);
         }
-        int position = !opening && screen.equals("settings") == drawerSection.equals("settings")
+        int position = !opening && (!changedSection || screen.equals("folders") || drawerSection.equals("folders"))
                 ? drawerScroll.getScrollY() : 0;
         drawerSection = screen;
         float zoom = appearance.percent(Appearance.DRAWER) / 100f;
@@ -252,39 +314,45 @@ public final class MainActivity extends Activity {
         ui.scale = zoom;
         try { panel = drawerPanel(screen); }
         finally { ui.scale = 1f; }
-        drawerScroll.setBackgroundColor(ui.color(Ui.PAPER));
+        ui.floatingSurface(drawerScroll);
         drawerScroll.removeAllViews();
         drawerScroll.addView(panel);
         ScrollView scroll = drawerScroll;
         scroll.post(() -> scroll.scrollTo(0, position));
         if (opening) drawer.show();
+        else if (changedSection) ui.enter(panel, 5);
         Window window = drawer.getWindow();
-        int width = getResources().getConfiguration().screenWidthDp;
+        int pixels = Math.min(ui.dp(264 * zoom), Math.max(ui.dp(100), pageHost.getWidth() - safe.left - safe.right - ui.dp(24)));
+        int available = pageHost.getHeight() - safe.top - safe.bottom;
+        int height = Math.max(ui.dp(100), Math.min(ui.dp(570), available - ui.dp(57)));
         window.setGravity(Gravity.LEFT | Gravity.TOP);
-        int pixels = ui.dp(Math.min(264 * zoom, width - 43));
-        int height = content.getHeight() == 0 ? -1 : Math.round(content.getHeight() * .92f);
         window.setLayout(pixels, height);
         WindowManager.LayoutParams attrs = window.getAttributes();
-        float nearEdge = appearance.position(Appearance.HANDLE_X, 0) < .52f ? 0 : 1;
-        attrs.x = Math.round(Math.max(0, content.getWidth() - pixels) * appearance.position(Appearance.PANEL_X, nearEdge));
-        attrs.y = Math.round(Math.max(0, content.getHeight() - Math.max(0, height)) * appearance.position(Appearance.PANEL_Y, 0));
+        int maxX = panelTravel(true, pixels), maxY = panelTravel(false, height);
+        attrs.x = safe.left + ui.dp(10) + Math.round(maxX * appearance.position(Appearance.PANEL_X, 0));
+        int initialY = Math.min(maxY, ui.dp(43));
+        attrs.y = safe.top + ui.dp(10) + Math.round(maxY * appearance.position(Appearance.PANEL_Y, initialY / (float) Math.max(1, maxY)));
         window.setAttributes(attrs);
-        window.setDimAmount(.22f);
         window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+        window.setDimAmount(.12f);
+    }
+    private int panelTravel(boolean horizontal, int size) {
+        int available = horizontal ? content.getWidth() - safe.left - safe.right : content.getHeight() - safe.top - safe.bottom;
+        return Math.max(0, available - size - ui.dp(20));
     }
     private LinearLayout drawerPanel(String screen) {
         LinearLayout panel = ui.column();
         panel.setPadding(ui.dp(8), ui.dp(7), ui.dp(8), ui.dp(10));
-        panel.setBackgroundColor(ui.color(Ui.PAPER));
         LinearLayout top = ui.row();
-        TextView title = ui.text(screen.equals("settings") ? "设置与互导" : "素材库", 16, Ui.TEXT, true);
+        TextView title = ui.text(screen.equals("settings") ? "设置" : screen.equals("exchange") ? "Eagle 互导" : "素材库", 16, Ui.TEXT, true);
         ui.grow(top, title);
         dragDrawer(title);
-        top.addView(ui.button(screen.equals("settings") ? "返回" : "关闭", Ui.MINT, Ui.ACCENT,
-                () -> { if (screen.equals("settings")) showDrawer(""); else closeDrawer(); }));
+        top.addView(ui.button(screen.equals("settings") || screen.equals("exchange") ? "返回" : "关闭", Ui.MINT, Ui.ACCENT,
+                () -> { if (screen.equals("settings") || screen.equals("exchange")) showDrawer(""); else closeDrawer(); }));
         panel.addView(top);
         ui.separator(panel);
         if (screen.equals("settings")) settings(panel);
+        else if (screen.equals("exchange")) exchange(panel);
         else drawerControls(panel);
         return panel;
     }
@@ -297,19 +365,20 @@ public final class MainActivity extends Activity {
                 if (drawer == null || drawer.getWindow() == null) return false;
                 Window window = drawer.getWindow();
                 WindowManager.LayoutParams attrs = window.getAttributes();
-                int maxX = Math.max(0, content.getWidth() - attrs.width), maxY = Math.max(0, content.getHeight() - attrs.height);
+                int left = safe.left + ui.dp(10), top = safe.top + ui.dp(10);
+                int maxX = panelTravel(true, attrs.width), maxY = panelTravel(false, attrs.height);
                 if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
                     x = event.getRawX(); y = event.getRawY(); initialX = attrs.x; initialY = attrs.y;
                     v.getParent().requestDisallowInterceptTouchEvent(true); return true;
                 }
                 if (event.getActionMasked() == MotionEvent.ACTION_MOVE) {
-                    attrs.x = (int) clamp(initialX + event.getRawX() - x, 0, maxX);
-                    attrs.y = (int) clamp(initialY + event.getRawY() - y, 0, maxY);
+                    attrs.x = (int) clamp(initialX + event.getRawX() - x, left, left + maxX);
+                    attrs.y = (int) clamp(initialY + event.getRawY() - y, top, top + maxY);
                     window.setAttributes(attrs); return true;
                 }
                 if (event.getActionMasked() == MotionEvent.ACTION_UP) {
-                    appearance.setPosition(Appearance.PANEL_X, attrs.x / (float) Math.max(1, maxX));
-                    appearance.setPosition(Appearance.PANEL_Y, attrs.y / (float) Math.max(1, maxY));
+                    appearance.setPosition(Appearance.PANEL_X, (attrs.x - left) / (float) Math.max(1, maxX));
+                    appearance.setPosition(Appearance.PANEL_Y, (attrs.y - top) / (float) Math.max(1, maxY));
                 }
                 return true;
             }
@@ -379,7 +448,8 @@ public final class MainActivity extends Activity {
         ui.separator(panel);
         row(panel, "筛选规则", "", () -> organizer.rulesDialog(null));
         menuRow(panel, "素材范围", VIEWS[view], VIEWS, this::showView);
-        row(panel, "手动导入与互导", "", this::addOptions);
+        row(panel, "导入素材", "", this::addOptions);
+        row(panel, "Eagle 互导", "", () -> showDrawer("exchange"));
         row(panel, "使用说明", "", () -> { helpPage = true; tagsPage = false; returnToTags = false; render(); });
         row(panel, "设置", "", () -> showDrawer("settings"));
     }
@@ -436,6 +506,7 @@ public final class MainActivity extends Activity {
             syncSearch();
             updateGrid();
             masonry.scrollTo(0, 0);
+            placeAddButton();
         }
         updateOpenDrawer();
     }
@@ -462,7 +533,7 @@ public final class MainActivity extends Activity {
     }
     private void assets() {
         LinearLayout column = ui.column();
-        content.addView(column, new FrameLayout.LayoutParams(-1, -1));
+        page.addView(column, new FrameLayout.LayoutParams(-1, -1));
         addSearch(column);
         selectionBar = ui.row();
         selectionBar.setPadding(ui.dp(10), 0, ui.dp(10), 0);
@@ -485,6 +556,7 @@ public final class MainActivity extends Activity {
             @Override public void open(int position) { openItem(position); }
         });
         gridFrame.addView(masonry, new FrameLayout.LayoutParams(-1, -1));
+        mountAddButton();
         updateGrid();
     }
     private int columns() {
@@ -494,9 +566,9 @@ public final class MainActivity extends Activity {
     private void addSearch(LinearLayout column) {
         LinearLayout bar = ui.row();
         bar.setPadding(ui.dp(7), 0, ui.dp(8), 0);
-        bar.setBackground(ui.bg(Ui.PAPER, 12, Ui.LINE));
-        LinearLayout.LayoutParams bounds = new LinearLayout.LayoutParams(-1, ui.dp(32));
-        bounds.setMargins(ui.dp(48), ui.dp(7), ui.dp(8), ui.dp(6));
+        searchBar = bar;
+        LinearLayout.LayoutParams bounds = new LinearLayout.LayoutParams(-1, ui.dp(42));
+        bounds.setMargins(ui.dp(6), ui.dp(5), ui.dp(6), ui.dp(6));
         column.addView(bar, bounds);
         searchScope = ui.text("", 12, Ui.ACCENT, true);
         searchScope.setMaxWidth(ui.dp(135));
@@ -616,7 +688,7 @@ public final class MainActivity extends Activity {
         RandomScope random = shuffle ? new RandomScope(this) : null;
         for (JSONObject item : accessible) {
             if (random != null) {
-                if (!item.optBoolean("trashed") && random.matches(item)) items.add(item);
+                if (!item.optBoolean("trashed") && random.matches(item) && Rules.matches(item, "query", query)) items.add(item);
                 continue;
             }
             if (item.optBoolean("trashed") != (view == TRASH)) continue;
@@ -650,11 +722,19 @@ public final class MainActivity extends Activity {
         Set<String> visibleIds = new HashSet<>();
         for (JSONObject item : displayed) visibleIds.add(item.optString("id"));
         selected.retainAll(visibleIds);
-        masonry.setVisibility(items.isEmpty() ? View.GONE : View.VISIBLE);
         masonry.showItems(items, columns(), db.prefs.getBoolean("responsive_layout", false));
-        if (empty != null) { gridFrame.removeView(empty); empty = null; }
-        if (items.isEmpty()) showEmpty();
+        String message = items.isEmpty() ? emptyHeading() : null;
+        if (!Objects.equals(emptyMessage, message)) {
+            if (empty != null) {
+                empty.animate().cancel();
+                gridFrame.removeView(empty);
+                empty = null;
+            }
+            emptyMessage = message;
+            if (message != null) showEmpty(message);
+        }
         showSelection();
+        placeAddButton();
     }
     private Set<String> duplicates(List<JSONObject> items, boolean visual) {
         Set<String> results = new HashSet<>();
@@ -694,7 +774,12 @@ public final class MainActivity extends Activity {
         }
         return results;
     }
-    private void showEmpty() {
+    private String emptyHeading() {
+        if (view == TRASH) return "回收站是空的";
+        boolean filtered = shuffle || view != 0 || !query.isEmpty() || filters.length() > 0 || !tag.isEmpty() || !smart.isEmpty() || !folder.isEmpty();
+        return filtered ? "没有符合条件的素材" : "收藏第一份素材";
+    }
+    private void showEmpty(String message) {
         LinearLayout panel = ui.column();
         panel.setGravity(Gravity.CENTER);
         panel.setPadding(ui.dp(15), ui.dp(20), ui.dp(15), ui.dp(20));
@@ -702,22 +787,22 @@ public final class MainActivity extends Activity {
         Mark art = new Mark(this, "empty", Ui.ACCENT);
         panel.addView(art, new LinearLayout.LayoutParams(ui.dp(104), ui.dp(88)));
         ui.space(panel, 5);
-        boolean filtered = shuffle || view != 0 || !query.isEmpty() || filters.length() > 0 || !tag.isEmpty() || !smart.isEmpty() || !folder.isEmpty();
-        TextView heading = ui.text(view == 6 ? "回收站是空的" : filtered ? "没有符合条件的素材" : "收藏第一份素材", 21, Ui.TEXT, true);
+        TextView heading = ui.text(message, 21, Ui.TEXT, true);
         heading.setGravity(Gravity.CENTER);
         panel.addView(heading);
-        if (!filtered) {
+        if ("收藏第一份素材".equals(message)) {
             ui.space(panel, 7);
-            TextView description = ui.text("从文件导入，或在其他应用里分享给 Bird", 13, Ui.SUB, false);
+            TextView description = ui.text("从相册或文件导入，也可从其他应用分享给 Bird", 13, Ui.SUB, false);
             description.setGravity(Gravity.CENTER);
             panel.addView(description);
             ui.space(panel, 15);
-            panel.addView(ui.button("选择文件", Ui.BLUE, 0xffffffff, this::pickFiles));
+            panel.addView(ui.button("导入素材", Ui.BLUE, 0xffffffff, this::addOptions));
         }
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-1, -2, Gravity.TOP);
         lp.setMargins(ui.dp(21), ui.dp(10), ui.dp(21), ui.dp(12));
         gridFrame.addView(panel, lp);
         empty = panel;
+        ui.enter(panel, 5, 135);
     }
     private void showSelection() {
         selectionBar.removeAllViews();
@@ -802,10 +887,10 @@ public final class MainActivity extends Activity {
         db.setActive(id);
     }
     private void addOptions() {
-        ui.choose("导入素材", new String[]{"选择文件", "导入整个文件夹", "导入 Bird / Eagle 交换包"}, choice -> {
-            if (choice == 0) pickFiles();
-            else if (choice == 1) startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), PICK_TREE);
-            else importPack();
+        ui.choose("导入素材", new String[]{"从相册选择", "从文件选择", "导入整个文件夹"}, choice -> {
+            if (choice == 0) pickPhotos();
+            else if (choice == 1) pickFiles();
+            else startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), PICK_TREE);
         });
     }
     private void assign(String where, String target, JSONObject item) {
@@ -817,6 +902,16 @@ public final class MainActivity extends Activity {
     }
     private Intent document(String action, String type) {
         return new Intent(action).addCategory(Intent.CATEGORY_OPENABLE).setType(type);
+    }
+    private void pickPhotos() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            Intent picker = new Intent(PICK_IMAGES).setType("image/*")
+                    .putExtra(android.provider.MediaStore.EXTRA_PICK_IMAGES_MAX,
+                            Math.min(100, android.provider.MediaStore.getPickImagesMaxLimit()));
+            try { startActivityForResult(picker, PICK); return; }
+            catch (ActivityNotFoundException ignored) {}
+        }
+        startActivityForResult(document(Intent.ACTION_GET_CONTENT, "image/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), PICK);
     }
     private void pickFiles() {
         startActivityForResult(document(Intent.ACTION_OPEN_DOCUMENT, "*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), PICK);
@@ -918,10 +1013,12 @@ public final class MainActivity extends Activity {
         section(panel, "外观");
         appearanceScale(panel, "主页图片缩放", Appearance.WALL, 25, 350);
         appearanceScale(panel, "工具栏缩放", Appearance.DRAWER, 55, 165);
+        appearanceScale(panel, "搜索栏不透明度", Appearance.SEARCH_OPACITY, 15, 100);
+        appearanceScale(panel, "工具栏不透明度", Appearance.TOOLBAR_OPACITY, 15, 100);
         row(panel, "界面颜色", String.format(Locale.ROOT, "#%06X", appearance.background() & 0xffffff), this::chooseColor);
         row(panel, "背景图", appearance.hasImage() ? "已设置" : "选择图片", this::chooseBackground);
         appearanceScale(panel, "背景图透明度", Appearance.OPACITY, 0, 100);
-        row(panel, "恢复默认外观", "", () -> ui.ask("恢复默认外观", "将重置颜色、背景图、缩放和工具栏位置。", "恢复默认", () -> {
+        row(panel, "恢复默认外观", "", () -> ui.ask("恢复默认外观", "将重置颜色、背景图、缩放、透明度和工具栏位置。", "恢复默认", () -> {
             try {
                 appearance.reset();
                 render();
@@ -933,14 +1030,16 @@ public final class MainActivity extends Activity {
                 requestPermissions(new String[]{GalleryCapture.permission()}, 81));
         shareWindow(panel, "before", "分享前 · 最后一张");
         shareWindow(panel, "after", "分享后 · 第一张");
-        section(panel, "Eagle 互导与素材库");
-        row(panel, "导入交换包", "Bird / Eagle .birdpack", this::importPack);
-        row(panel, "导出交换包", "导出当前库", () -> exportPack(null));
+        section(panel, "素材库");
         row(panel, "导出素材清单", "保存为 CSV", () ->
                 startActivityForResult(document(Intent.ACTION_CREATE_DOCUMENT, "text/csv").putExtra(Intent.EXTRA_TITLE, "Bird 素材清单.csv"), EXPORT_CSV));
         row(panel, "管理素材库", "创建、切换或重命名", this::libraries);
         section(panel, "Bird " + ReleaseUpdates.installed(this).versionName);
         row(panel, "检查更新", "从 GitHub Releases 检查", () -> ReleaseUpdates.check(this));
+    }
+    private void exchange(LinearLayout panel) {
+        row(panel, "导入交换包", "Bird / Eagle .birdpack", this::importPack);
+        row(panel, "导出交换包", "导出当前库", () -> exportPack(null));
     }
     private void appearanceScale(LinearLayout panel, String label, String key, int min, int max) {
         row(panel, label, appearance.percent(key) + "%", () -> {
@@ -965,7 +1064,7 @@ public final class MainActivity extends Activity {
             if (Appearance.OPACITY.equals(key)) body.addView(ui.text("0% 隐藏图片，100% 完整显示", 12, Ui.SUB, false));
             AlertDialog dialog = ui.alert().setTitle(label).setView(body)
                     .setNegativeButton("取消", null).setNeutralButton("默认", (d,n) -> {
-                        storeScale(key, Appearance.OPACITY.equals(key) ? 32 : 100);
+                        storeScale(key, Appearance.defaultPercent(key));
                     }).setPositiveButton("保存", (d,n) -> storeScale(key, slider.getProgress() + min)).create();
             dialog.setOnDismissListener(d -> applyAppearance());
             dialog.show();
@@ -1135,13 +1234,14 @@ public final class MainActivity extends Activity {
             String ext = item.optString("ext", "").toUpperCase(Locale.ROOT);
             String type = ext.isEmpty() ? "文件" : ext;
             setContentDescription(title + "，" + type + (chosen ? "，已选" : ""));
-            image.setImageDrawable(null);
             glyph.setText("URL".equals(type) ? "↗" : type);
-            glyph.setVisibility(VISIBLE);
             File file = db.file(item);
             String mime = item.optString("mime");
             String key = file == null ? "" : file.getName() + ":" + mime;
+            if (key.equals(image.getTag())) return;
             image.setTag(key);
+            image.setImageDrawable(null);
+            glyph.setVisibility(VISIBLE);
             if (file == null || !(mime.startsWith("image/") || mime.startsWith("video/") || mime.equals("application/pdf"))) return;
             Bitmap cached = thumbs.get(key);
             if (cached != null) { showThumb(cached); return; }

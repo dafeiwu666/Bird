@@ -1,9 +1,12 @@
 package cn.birdlibrary.app;
 
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Rect;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.animation.AccelerateInterpolator;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.ScrollView;
 import org.json.JSONObject;
 import java.util.*;
@@ -27,14 +30,19 @@ final class GalleryMasonry extends ScrollView {
         margin = ui.dp(5);
         gap = ui.dp(5);
         setVerticalScrollBarEnabled(false);
+        setClipToPadding(false);
+        setPadding(0, 0, 0, ui.dp(76));
         setOverScrollMode(OVER_SCROLL_IF_CONTENT_SCROLLS);
         wall = new Wall(context);
         addView(wall, new ScrollView.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
     }
     void showItems(List<JSONObject> entries, int columns, boolean responsive) {
+        boolean animate = wall.lastWidth > 0 && ValueAnimator.areAnimatorsEnabled()
+                && (!this.items.isEmpty() || !entries.isEmpty());
         this.items = entries;
         this.columns = columns;
         this.responsive = responsive;
+        wall.animateNext = animate;
         wall.reset = true;
         wall.requestLayout();
     }
@@ -47,10 +55,13 @@ final class GalleryMasonry extends ScrollView {
     }
     private final class Wall extends ViewGroup {
         private Rect[] rectangles = new Rect[0];
+        private String[] ids = new String[0];
         private final Map<Integer, View> children = new LinkedHashMap<>();
+        private final Map<View, Rect> departing = new LinkedHashMap<>();
         private final ArrayDeque<View> recycle = new ArrayDeque<>();
         private int height, lastWidth;
         private boolean reset = true;
+        boolean animateNext;
 
         Wall(Context context) { super(context); }
         private float aspect(JSONObject item) {
@@ -85,7 +96,9 @@ final class GalleryMasonry extends ScrollView {
         }
         private void positions(int width) {
             rectangles = new Rect[items.size()];
+            ids = new String[items.size()];
             lastWidth = width;
+            for (int i = 0; i < items.size(); i++) ids[i] = items.get(i).optString("id");
             if (responsive) { rows(width); return; }
             int[] bottom = new int[columns];
             int cellWidth = Math.max(1, (width - margin * 2 - gap * (columns - 1)) / columns);
@@ -103,53 +116,177 @@ final class GalleryMasonry extends ScrollView {
             for (int bottomOfColumn : bottom) height = Math.max(height, bottomOfColumn);
             lastWidth = width;
         }
+        private void clearDeparting() {
+            if (departing.isEmpty()) return;
+            for (View view : new ArrayList<>(departing.keySet())) {
+                view.animate().withEndAction(null).cancel();
+                removeViewInLayout(view);
+                resetViewState(view);
+                recycle.add(view);
+            }
+            departing.clear();
+        }
+        private void resetViewState(View view) {
+            view.setAlpha(1f);
+            view.setScaleX(1f);
+            view.setScaleY(1f);
+            view.setTranslationX(0f);
+            view.setTranslationY(0f);
+            view.setClickable(true);
+            view.setEnabled(true);
+            view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+        }
         @Override protected void onMeasure(int widthSpec, int heightSpec) {
             int width = MeasureSpec.getSize(widthSpec);
-            if (reset || width != lastWidth) {
-                recycle.addAll(children.values());
-                children.clear();
-                removeAllViewsInLayout();
-                positions(width);
-                reset = false;
-            }
             int viewport = GalleryMasonry.this.getHeight();
             if (viewport == 0) viewport = getResources().getDisplayMetrics().heightPixels;
             int firstY = Math.max(0, getScrollYOfWall() - viewport / 2);
             int lastY = getScrollYOfWall() + viewport + viewport / 2;
+            boolean animatingReset = false;
+            Map<String, View> reusedViews = null;
+            Map<String, Rect> reusedRects = null;
+            if (reset || width != lastWidth) {
+                animatingReset = animateNext && width == lastWidth;
+                animateNext = false;
+                Rect[] oldRects = rectangles;
+                String[] oldIds = ids;
+                Map<Integer, View> oldChildren = new LinkedHashMap<>(children);
+                children.clear();
+                clearDeparting();
+                for (View v : oldChildren.values()) {
+                    v.animate().withEndAction(null).cancel();
+                    removeViewInLayout(v);
+                }
+                positions(width);
+                reset = false;
+                if (animatingReset) {
+                    reusedViews = new HashMap<>();
+                    reusedRects = new HashMap<>();
+                    Set<String> nextVisible = new HashSet<>();
+                    int lo = firstCandidate(firstY, width);
+                    for (int i = lo; i < rectangles.length && rectangles[i].top <= lastY; i++) {
+                        if (rectangles[i].bottom >= firstY) nextVisible.add(ids[i]);
+                    }
+                    for (Map.Entry<Integer, View> entry : oldChildren.entrySet()) {
+                        int oldPos = entry.getKey();
+                        View oldView = entry.getValue();
+                        String oldId = oldPos < oldIds.length ? oldIds[oldPos] : "";
+                        if (!oldId.isEmpty() && nextVisible.contains(oldId) && !reusedViews.containsKey(oldId)) {
+                            reusedViews.put(oldId, oldView);
+                            reusedRects.put(oldId, oldRects[oldPos]);
+                        } else if (!oldId.isEmpty() && oldPos < oldRects.length) {
+                            Rect oldRect = oldRects[oldPos];
+                            oldView.setOnClickListener(null);
+                            oldView.setClickable(false);
+                            oldView.setEnabled(false);
+                            oldView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+                            addViewInLayout(oldView, -1, new ViewGroup.LayoutParams(oldRect.width(), oldRect.height()), true);
+                            departing.put(oldView, oldRect);
+                            oldView.animate().alpha(0f).scaleX(0.92f).scaleY(0.92f).setDuration(180)
+                                    .setInterpolator(new AccelerateInterpolator())
+                                    .withEndAction(() -> {
+                                        if (departing.remove(oldView) != null) {
+                                            removeView(oldView);
+                                            resetViewState(oldView);
+                                            recycle.add(oldView);
+                                            requestLayout();
+                                        }
+                                    }).start();
+                        } else {
+                            resetViewState(oldView);
+                            recycle.add(oldView);
+                        }
+                    }
+                } else {
+                    for (View oldView : oldChildren.values()) {
+                        resetViewState(oldView);
+                        recycle.add(oldView);
+                    }
+                }
+            }
             Iterator<Map.Entry<Integer, View>> visible = children.entrySet().iterator();
             while (visible.hasNext()) {
                 Map.Entry<Integer, View> entry = visible.next();
                 Rect rect = rectangles[entry.getKey()];
                 if (rect.bottom >= firstY && rect.top <= lastY) continue;
-                removeViewInLayout(entry.getValue());
-                recycle.add(entry.getValue());
+                View out = entry.getValue();
+                out.animate().withEndAction(null).cancel();
+                removeViewInLayout(out);
+                resetViewState(out);
+                recycle.add(out);
                 visible.remove();
             }
-            int lo = 0, hi = rectangles.length;
-            int searchFloor = firstY - Math.round(width / .28f);
-            while (lo < hi) {
-                int mid = (lo + hi) >>> 1;
-                if (rectangles[mid].top < searchFloor) lo = mid + 1; else hi = mid;
-            }
+            int lo = firstCandidate(firstY, width);
+            DecelerateInterpolator enterEase = animatingReset ? new DecelerateInterpolator(1.3f) : null;
             for (int i = lo; i < rectangles.length && rectangles[i].top <= lastY; i++) {
                 Rect rect = rectangles[i];
                 if (rect.bottom < firstY) continue;
                 View view = children.get(i);
                 if (view == null) {
                     int index = i;
-                    view = cells.bind(i, recycle.pollFirst(), rect.height());
+                    String id = ids[i];
+                    View reused = reusedViews == null ? null : reusedViews.remove(id);
+                    View pool = reused != null ? reused : recycle.pollFirst();
+                    if (pool != null) {
+                        pool.animate().withEndAction(null).cancel();
+                        resetViewState(pool);
+                    }
+                    view = cells.bind(i, pool, rect.height());
                     view.setOnClickListener(v -> cells.open(index));
                     addViewInLayout(view, -1, new ViewGroup.LayoutParams(rect.width(), rect.height()), true);
                     children.put(i, view);
+                    if (animatingReset) {
+                        if (reused != null) {
+                            Rect oldRect = reusedRects.get(id);
+                            if (oldRect != null && (oldRect.left != rect.left || oldRect.top != rect.top)) {
+                                view.setTranslationX(oldRect.left - rect.left);
+                                view.setTranslationY(oldRect.top - rect.top);
+                                view.animate().translationX(0f).translationY(0f).setDuration(230)
+                                        .setInterpolator(enterEase).start();
+                            }
+                        } else {
+                            view.setAlpha(0f);
+                            view.setScaleX(0.92f);
+                            view.setScaleY(0.92f);
+                            view.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(220)
+                                    .setInterpolator(enterEase).start();
+                        }
+                    }
                 }
                 view.measure(MeasureSpec.makeMeasureSpec(rect.width(), MeasureSpec.EXACTLY),
                         MeasureSpec.makeMeasureSpec(rect.height(), MeasureSpec.EXACTLY));
             }
+            if (reusedViews != null) {
+                for (View unused : reusedViews.values()) {
+                    resetViewState(unused);
+                    recycle.add(unused);
+                }
+            }
+            for (Map.Entry<View, Rect> entry : departing.entrySet()) {
+                Rect dRect = entry.getValue();
+                entry.getKey().measure(MeasureSpec.makeMeasureSpec(dRect.width(), MeasureSpec.EXACTLY),
+                        MeasureSpec.makeMeasureSpec(dRect.height(), MeasureSpec.EXACTLY));
+            }
             while (recycle.size() > 48) recycle.removeLast();
-            setMeasuredDimension(width, height);
+            int measuredHeight = height;
+            for (Rect dRect : departing.values()) measuredHeight = Math.max(measuredHeight, dRect.bottom);
+            setMeasuredDimension(width, measuredHeight);
+        }
+        private int firstCandidate(int firstY, int width) {
+            int lo = 0, hi = rectangles.length;
+            int searchFloor = firstY - Math.round(width / .28f);
+            while (lo < hi) {
+                int mid = (lo + hi) >>> 1;
+                if (rectangles[mid].top < searchFloor) lo = mid + 1; else hi = mid;
+            }
+            return lo;
         }
         private int getScrollYOfWall() { return GalleryMasonry.this.getScrollY(); }
         @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+            for (Map.Entry<View, Rect> entry : departing.entrySet()) {
+                Rect rect = entry.getValue();
+                entry.getKey().layout(rect.left, rect.top, rect.right, rect.bottom);
+            }
             for (Map.Entry<Integer, View> entry : children.entrySet()) {
                 Rect rect = rectangles[entry.getKey()];
                 entry.getValue().layout(rect.left, rect.top, rect.right, rect.bottom);

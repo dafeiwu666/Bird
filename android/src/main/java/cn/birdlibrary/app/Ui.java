@@ -22,11 +22,28 @@ final class Ui {
     int dp(float n) { return Math.round(n * scale * activity.getResources().getDisplayMetrics().density); }
     int color(int token) { return appearance == null ? token : appearance.tint(token); }
     GradientDrawable bg(int colour, int radius, int stroke) {
+        return bgAlpha(colour, radius, stroke, 100);
+    }
+    GradientDrawable bgAlpha(int colour, int radius, int stroke, int alphaPercent) {
         GradientDrawable result = new GradientDrawable();
-        result.setColor(color(colour));
+        result.setColor(Appearance.withAlpha(color(colour), alphaPercent));
         result.setCornerRadius(dp(radius));
-        if (stroke != 0) result.setStroke(dp(1), color(stroke));
+        if (stroke != 0) result.setStroke(dp(1), Appearance.withAlpha(color(stroke), Math.min(100, alphaPercent + 15)));
         return result;
+    }
+    void enter(View view, int distance) { enter(view, distance, 0); }
+    void enter(View view, int distance, int delay) {
+        if (!android.animation.ValueAnimator.areAnimatorsEnabled()) return;
+        view.setAlpha(0f);
+        view.setTranslationY(dp(distance));
+        view.animate().alpha(1f).translationY(0f).setStartDelay(delay).setDuration(220)
+                .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+    }
+    void floatingSurface(View view) {
+        int opacity = appearance == null ? 84 : appearance.percent(Appearance.TOOLBAR_OPACITY);
+        view.setBackground(bgAlpha(PAPER, 18, LINE, opacity));
+        view.setClipToOutline(true);
+        view.setElevation(dp(10));
     }
     TextView text(String content, int size, int colour, boolean bold) {
         TextView label = new TextView(activity);
@@ -91,7 +108,10 @@ final class Ui {
             card.addView(detail);
         }
         if (click != null) { card.setOnClickListener(v -> click.run()); card.setFocusable(true); }
-        if (hold != null) card.setOnLongClickListener(v -> { hold.run(); return true; });
+        if (hold != null) {
+            card.setClickable(true);
+            PressDrag.bind(card, this, null, (v, x, y) -> hold.run());
+        }
         panel.addView(card, new LinearLayout.LayoutParams(-1, -2));
         space(panel, 8);
         return heading;
@@ -117,7 +137,10 @@ final class Ui {
             row.setOnClickListener(v -> click.run());
             row.setFocusable(true);
         }
-        if (hold != null) row.setOnLongClickListener(v -> { hold.run(); return true; });
+        if (hold != null) {
+            row.setClickable(true);
+            PressDrag.bind(row, this, null, (v, x, y) -> hold.run());
+        }
         return row;
     }
     void separator(LinearLayout panel) {
@@ -142,8 +165,10 @@ final class Ui {
         content.setPadding(dp(5), dp(5), dp(5), dp(5));
         ScrollView scroll = scroll(content);
         PopupWindow popup = new PopupWindow(scroll, width, -2, true);
-        popup.setBackgroundDrawable(bg(PAPER, 11, LINE));
+        int opacity = appearance == null ? 92 : Math.max(60, appearance.percent(Appearance.TOOLBAR_OPACITY));
+        popup.setBackgroundDrawable(bgAlpha(PAPER, 14, LINE, opacity));
         popup.setElevation(dp(12));
+        popup.setAnimationStyle(R.style.BirdPopupMotion);
         popup.setOutsideTouchable(true);
         for (int i = 0; i < labels.length; i++) {
             int index = i;

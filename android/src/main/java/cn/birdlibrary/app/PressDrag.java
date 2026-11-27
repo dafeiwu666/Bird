@@ -19,13 +19,14 @@ final class PressDrag implements View.OnTouchListener, View.OnAttachStateChangeL
     private final Menu menu;
     private final Drawable normal;
     private final int slop;
+    private final HoldRing holdRing;
     private boolean down, lifted, consumed;
     private float x, y;
     private final Runnable lift = this::lift;
-    private final Runnable show = this::show;
 
     private PressDrag(View view, Ui ui, Item item, Menu menu) {
         this.view = view; this.ui = ui; this.item = item; this.menu = menu;
+        this.holdRing = new HoldRing(ui);
         normal = view.getForeground();
         slop = ViewConfiguration.get(view.getContext()).getScaledTouchSlop();
         view.addOnAttachStateChangeListener(this);
@@ -53,13 +54,14 @@ final class PressDrag implements View.OnTouchListener, View.OnAttachStateChangeL
     }
     private void show() {
         if (!down || menu == null) return;
+        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
         finish();
         consumed = true;
         menu.open(view, x, y);
     }
     private void finish() {
         view.removeCallbacks(lift);
-        view.removeCallbacks(show);
+        holdRing.cancel();
         if (lifted) {
             view.animate().scaleX(1).scaleY(1).setDuration(125).start();
             view.setForeground(normal);
@@ -71,8 +73,12 @@ final class PressDrag implements View.OnTouchListener, View.OnAttachStateChangeL
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 x = event.getRawX(); y = event.getRawY(); down = true; consumed = false;
-                v.postDelayed(lift, 430);
-                if (menu != null) v.postDelayed(show, 1780);
+                if (item != null) v.postDelayed(lift, 430);
+                if (menu != null) {
+                    long delay = item != null ? 430 : 240;
+                    long fill = item != null ? 1120 : 880;
+                    holdRing.start(v, x, y, delay, fill, this::show);
+                }
                 return false;
             case MotionEvent.ACTION_MOVE:
                 if (!down) return consumed;

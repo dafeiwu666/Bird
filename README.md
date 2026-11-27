@@ -6,11 +6,11 @@ Bird 是 Android 素材收集和整理工具。应用保留导入文件的独立
 
 从 [GitHub Releases](https://github.com/dafeiwu666/Bird/releases) 下载 Bird APK。已有版本可以直接覆盖安装。在应用里，“工具栏 → 设置 → 检查更新”会读取同一地址的正式发行版。
 
-从其他应用的 Android 系统分享菜单选择“收藏到 Bird”。Bird 按设置的秒数匹配系统图库内保存的照片；默认匹配分享后保存的第一张。需要记录来源时，分享应用须通过 Android 同时提供标题或网址。卸载 Android 应用会删除 Bird 的内部素材库。
+从其他应用的 Android 系统分享菜单选择“Bird”即可直接收藏图片。分享内容只有文字或网址时，Bird 会按设置的时间窗口匹配系统图库中的照片。主页右下角的 ＋ 可以从相册选择图片，“工具栏 → 导入素材”也支持文件和整个文件夹。卸载 Android 应用会删除 Bird 的内部素材库。
 
 ## Eagle 互导
 
-使用 `.birdpack` 交换包在 Bird 和桌面 Eagle 插件之间传输。插件源码位于 `eagle-plugin/`，在该目录运行 `npm ci --omit=dev` 后，可将整目录作为 Eagle 插件导入。
+在 “工具栏 → Eagle 互导” 使用 `.birdpack` 交换包，在 Bird 和桌面 Eagle 插件之间传输。插件源码位于 `eagle-plugin/`，在该目录运行 `npm ci --omit=dev` 后，可将整目录作为 Eagle 插件导入。
 
 ## Android 构建
 

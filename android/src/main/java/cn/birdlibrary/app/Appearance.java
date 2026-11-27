@@ -14,6 +14,7 @@ import java.nio.file.StandardCopyOption;
 
 final class Appearance {
     static final String WALL = "appearance_wall", DRAWER = "appearance_drawer", OPACITY = "appearance_opacity";
+    static final String SEARCH_OPACITY = "appearance_search_opacity", TOOLBAR_OPACITY = "appearance_toolbar_opacity";
     static final String HANDLE_X = "handle_x", HANDLE_Y = "handle_y", PANEL_X = "panel_x", PANEL_Y = "panel_y";
     private static final String COLOR = "appearance_color";
     private final Context context;
@@ -30,12 +31,22 @@ final class Appearance {
     int background() { return prefs.getInt(COLOR, Ui.BG); }
     void setColor(int color) { prefs.edit().putInt(COLOR, color).apply(); }
     int percent(String key) {
-        int fallback = OPACITY.equals(key) ? 32 : 100;
-        return prefs.getInt(key, fallback);
+        return prefs.getInt(key, defaultPercent(key));
+    }
+    static int defaultPercent(String key) {
+        if (OPACITY.equals(key)) return 32;
+        if (SEARCH_OPACITY.equals(key)) return 78;
+        if (TOOLBAR_OPACITY.equals(key)) return 84;
+        return 100;
     }
     void setPercent(String key, int progress) { prefs.edit().putInt(key, progress).apply(); }
     float position(String key, float fallback) { return Math.max(0, Math.min(1, prefs.getFloat(key, fallback))); }
     void setPosition(String key, float value) { prefs.edit().putFloat(key, Math.max(0, Math.min(1, value))).apply(); }
+    static int withAlpha(int color, int percent) {
+        int clamped = Math.max(0, Math.min(100, percent));
+        int alpha = Math.round(Color.alpha(color) * clamped / 100f);
+        return Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color));
+    }
     boolean hasImage() { return image.isFile(); }
     void bind(ImageView layer) {
         Bitmap bitmap = backdrop();
@@ -57,6 +68,7 @@ final class Appearance {
     void reset() throws IOException {
         removeImage();
         prefs.edit().remove(COLOR).remove(WALL).remove(DRAWER).remove(OPACITY)
+                .remove(SEARCH_OPACITY).remove(TOOLBAR_OPACITY)
                 .remove(HANDLE_X).remove(HANDLE_Y).remove(PANEL_X).remove(PANEL_Y).apply();
     }
     File stageImage(Uri uri) throws IOException {

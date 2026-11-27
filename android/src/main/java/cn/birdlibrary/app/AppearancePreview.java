@@ -8,7 +8,7 @@ final class AppearancePreview extends View {
     private final Appearance appearance;
     private final List<Bitmap> tiles;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-    private int wall, drawer, opacity, color;
+    private int wall, drawer, opacity, searchOpacity, toolbarOpacity, color;
     private Bitmap backdrop;
     private boolean showDrawer;
     AppearancePreview(MainActivity activity, List<Bitmap> tiles) {
@@ -19,6 +19,8 @@ final class AppearancePreview extends View {
         wall = appearance.percent(Appearance.WALL);
         drawer = appearance.percent(Appearance.DRAWER);
         opacity = appearance.percent(Appearance.OPACITY);
+        searchOpacity = appearance.percent(Appearance.SEARCH_OPACITY);
+        toolbarOpacity = appearance.percent(Appearance.TOOLBAR_OPACITY);
         backdrop = appearance.backdrop();
         setContentDescription("外观实时预览");
     }
@@ -27,6 +29,8 @@ final class AppearancePreview extends View {
     void set(String key, int value) {
         if (Appearance.WALL.equals(key)) wall = value;
         else if (Appearance.DRAWER.equals(key)) { drawer = value; showDrawer = true; }
+        else if (Appearance.SEARCH_OPACITY.equals(key)) searchOpacity = value;
+        else if (Appearance.TOOLBAR_OPACITY.equals(key)) { toolbarOpacity = value; showDrawer = true; }
         else opacity = value;
         invalidate();
     }
@@ -42,7 +46,7 @@ final class AppearancePreview extends View {
             paint.setAlpha(255);
         }
         float gap = w * .018f;
-        box(canvas, 0xe52b3046, gap, gap, w-gap, h*.17f, gap);
+        box(canvas, Appearance.withAlpha(0xff2b3046, searchOpacity), gap, gap, w-gap, h*.17f, gap);
         int cols = Math.max(1, Math.min(12, (int) (2.7f * 100 / wall)));
         float size = (w - (cols + 1) * gap) / cols;
         int total = Math.min(tiles.size(), cols * 2);
@@ -65,11 +69,11 @@ final class AppearancePreview extends View {
         }
         if (showDrawer) {
             float panel = Math.min(w * .88f, w * .64f * drawer / 100f);
-            box(canvas, 0xef292e43, gap, gap, panel, h-gap, gap);
+            box(canvas, Appearance.withAlpha(0xff292e43, toolbarOpacity), gap, h * .21f, panel, h - gap * 1.5f, gap * 1.3f);
             paint.setColor(0xffe4ecff);
-            paint.setTextSize(Math.max(9, h*.078f*drawer/100f));
+            paint.setTextSize(Math.max(9, h*.075f*drawer/100f));
             String[] labels = {"素材库", "全部", "未分类", "未标签", "文件夹"};
-            for (int i = 0; i < labels.length; i++) canvas.drawText(labels[i], gap*2, h*.14f + i*h*.157f, paint);
+            for (int i = 0; i < labels.length; i++) canvas.drawText(labels[i], gap*2.2f, h*.31f + i*h*.132f, paint);
         }
     }
     private void box(Canvas canvas, int color, float left, float top, float right, float bottom, float corner) {
