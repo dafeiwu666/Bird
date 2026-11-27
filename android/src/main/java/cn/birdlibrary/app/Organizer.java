@@ -15,6 +15,10 @@ final class Organizer {
     final Data db;
     final Ui ui;
     final Set<String> openFolders = new HashSet<>();
+    private final Set<String> selectedFolders = new LinkedHashSet<>();
+    private final Map<String,View> visibleFolders = new LinkedHashMap<>();
+    private TextView folderSelection;
+    private String folderQuery = "";
     Organizer(MainActivity activity) { this.activity = activity; db = activity.db; ui = activity.ui; }
     String lib() { return activity.library; }
     List<JSONObject> records(String kind) { return db.all(lib(), kind); }
@@ -39,15 +43,42 @@ final class Organizer {
         assets.removeIf(item -> item.optBoolean("trashed") || !Collections.disjoint(locked, Data.list(item, "folders")));
         for (JSONObject item : assets)
             for (String id : Data.list(item, "folders")) counts.merge(id, 1, Integer::sum);
-        Set<String> valid = folderMap(catalog).keySet();
-        Map<String, List<JSONObject>> children = new HashMap<>();
+        Map<String,JSONObject> catalogById = folderMap(catalog);
+        selectedFolders.retainAll(catalogById.keySet());
+        selectedFolders.removeAll(locked);
         catalog.sort(Comparator.comparing(folder -> Data.fold(folder.optString("name"))));
-        for (JSONObject folder : catalog) {
-            String parent = folder.optString("parent");
-            children.computeIfAbsent(valid.contains(parent) ? parent : "", key -> new ArrayList<>()).add(folder);
-        }
-        folderTree(panel, "", children, counts, locked, 0);
-        if (catalog.isEmpty()) compactHeading(panel, "文件夹", "新建普通文件夹", () -> folderForm(null, ""));
+        EditText search = ui.searchField("搜索文件夹");
+        search.setText(folderQuery);
+        panel.addView(search, new LinearLayout.LayoutParams(-1, ui.dp(42)));
+        folderSelection = ui.text("", 12, Ui.ACCENT, true);
+        folderSelection.setOnClickListener(v -> clearFolderSelection());
+        panel.addView(folderSelection, new LinearLayout.LayoutParams(-1, ui.dp(24)));
+        LinearLayout tree = ui.column();
+        panel.addView(tree);
+        Runnable drawTree = () -> {
+            tree.removeAllViews();
+            visibleFolders.clear();
+            String query = Data.fold(folderQuery);
+            Set<String> matched = new HashSet<>();
+            Map<String, List<JSONObject>> children = new LinkedHashMap<>();
+            for (JSONObject entry : catalog) {
+                String id = entry.optString("id");
+                if (!Data.fold(folderPath(id, catalogById)).contains(query)) continue;
+                while (!id.isEmpty() && matched.add(id) && catalogById.containsKey(id))
+                    id = catalogById.get(id).optString("parent");
+            }
+            for (JSONObject folder : catalog) {
+                if (!matched.contains(folder.optString("id"))) continue;
+                String parent = folder.optString("parent");
+                children.computeIfAbsent(catalogById.containsKey(parent) ? parent : "", key -> new ArrayList<>()).add(folder);
+            }
+            folderTree(tree, "", children, counts, locked, 0);
+            if (catalog.isEmpty()) compactHeading(tree, "文件夹", "新建普通文件夹", () -> folderForm(null, ""));
+            else if (tree.getChildCount() == 0) tree.addView(ui.text("没有匹配的文件夹", 13, Ui.SUB, false));
+            refreshFolderSelection();
+        };
+        ui.watchSearch(search, () -> { folderQuery = Ui.value(search); drawTree.run(); });
+        drawTree.run();
         ui.separator(panel);
         compactHeading(panel, "智能文件夹", "新建智能文件夹", () -> rulesDialog(Data.obj("id", Data.id())));
         List<JSONObject> smart = records("smart");
@@ -103,32 +134,67 @@ final class Organizer {
                 ui.space(row, 4);
             }
             boolean expandable = children.containsKey(id) && !locked.contains(id);
+            boolean expanded = !folderQuery.isEmpty() || openFolders.contains(id);
             if (expandable) {
-                TextView disclosure = ui.button(openFolders.contains(id) ? "▾" : "▸", Ui.PAPER, Ui.SUB, () -> {
+                TextView disclosure = ui.button(expanded ? "▾" : "▸", Ui.PAPER, Ui.ACCENT, () -> {
                     if (!openFolders.add(id)) openFolders.remove(id);
                     activity.updateOpenDrawer();
                 });
-                disclosure.setContentDescription("展开或折叠 " + folder.optString("name"));
+                disclosure.setEnabled(folderQuery.isEmpty());
+                disclosure.setContentDescription((expanded ? "折叠 " : "展开 ") + folder.optString("name"));
                 disclosure.setPadding(0, 0, 0, 0);
                 disclosure.setMinHeight(0);
                 row.addView(disclosure, new LinearLayout.LayoutParams(ui.dp(32), ui.dp(36)));
             } else ui.space(row, 32);
             LinearLayout select = ui.compact(folder.optString("name"),
                     locked.contains(id) ? "锁定" : Integer.toString(counts.getOrDefault(id, 0)), id.equals(activity.folder),
-                    () -> withFolder(folder, () -> { openFolders.add(id); activity.scope(id, "", ""); }), null);
+                    () -> {
+                        if (selectedFolders.isEmpty()) withFolder(folder, () -> { openFolders.add(id); activity.scope(id, "", ""); });
+                        else if (!locked.contains(id)) toggleFolder(id);
+                    }, null);
             View icon = new MainActivity.Mark(activity, "folders", ui.color(Ui.SUB));
             LinearLayout.LayoutParams glyph = new LinearLayout.LayoutParams(ui.dp(16), ui.dp(16));
             glyph.setMarginEnd(ui.dp(6));
             select.addView(icon, 0, glyph);
-            PressDrag.bind(select, ui, locked.contains(id) ? null : new PressDrag.Item(PressDrag.FOLDER, id, parent),
-                    (v,x,y) -> withFolder(folder, () -> folderMenu(folder, v, x, y)));
-            if (!locked.contains(id))
+            if (locked.contains(id)) {
+                PressDrag.bind(select, ui, null, (v,x,y) -> withFolder(folder, () -> {
+                    selectedFolders.add(id);
+                    folderMenu(folder, v, x, y);
+                }));
+            } else {
+                PressDrag.bind(select, ui, () -> {
+                    if (selectedFolders.add(id)) refreshFolderSelection();
+                }, () -> new PressDrag.Item(PressDrag.FOLDER, id, parent, selectedFolders),
+                        (v,x,y) -> folderMenu(folder, v, x, y));
                 PressDrag.drop(select, ui, PressDrag.FOLDER, (source,x,y) ->
-                        dropFolder(source.id, id, y < select.getHeight() * .27f ? -1 : y > select.getHeight() * .73f ? 1 : 0));
+                        dropFolders(source.ids, id, y < select.getHeight() * .27f ? -1 : y > select.getHeight() * .73f ? 1 : 0));
+            }
+            visibleFolders.put(id, select);
             ui.grow(row, select);
             panel.addView(row);
-            if (expandable && openFolders.contains(id)) folderTree(panel, id, children, counts, locked, depth + 1);
+            if (expandable && expanded) folderTree(panel, id, children, counts, locked, depth + 1);
         }
+    }
+    private void toggleFolder(String id) {
+        if (!selectedFolders.add(id)) selectedFolders.remove(id);
+        refreshFolderSelection();
+    }
+    private void refreshFolderSelection() {
+        if (folderSelection != null) {
+            folderSelection.setVisibility(selectedFolders.isEmpty() ? View.INVISIBLE : View.VISIBLE);
+            folderSelection.setText("已选 " + selectedFolders.size() + " 个文件夹  ·  清除");
+        }
+        visibleFolders.forEach((id, row) -> {
+            boolean checked = selectedFolders.contains(id);
+            row.setSelected(checked);
+            row.setBackground(checked || id.equals(activity.folder) ? ui.bg(checked ? Ui.LIME : Ui.MINT, 8, 0) : null);
+        });
+    }
+    boolean clearFolderSelection() {
+        if (selectedFolders.isEmpty()) return false;
+        selectedFolders.clear();
+        refreshFolderSelection();
+        return true;
     }
     void newGrouping(View anchor) {
         ui.menu(anchor, new String[]{"文件夹","智能文件夹","动作"}, choice -> {
@@ -138,35 +204,51 @@ final class Organizer {
         });
     }
     private String folderOrderKey(String parent) { return "folder_order_" + lib() + "_" + parent; }
-    boolean dropFolder(String source, String target, int position) {
-        if (source.equals(target)) return false;
+    boolean dropFolders(Collection<String> sources, String target, int position) {
         Map<String,JSONObject> folders = folderMap(records("folder"));
-        JSONObject moving = folders.get(source);
         JSONObject peer = folders.get(target);
-        if (moving == null || (!target.isEmpty() && peer == null)) return false;
-        String nextParent = position == 0 || peer == null ? target : peer.optString("parent");
+        if (sources.isEmpty() || sources.contains(target) || !target.isEmpty() && peer == null) return false;
         Set<String> locked = lockedIds();
-        if (locked.contains(source) || locked.contains(target)
-                || within(nextParent, source, folders) || !validFolder(moving, moving.optString("name"), nextParent)) return false;
-        if (position != 0) {
-            List<JSONObject> peers = new ArrayList<>();
-            for (JSONObject row : folders.values()) if (nextParent.equals(row.optString("parent"))) peers.add(row);
-            peers.sort(Comparator.comparing(row -> Data.fold(row.optString("name"))));
-            String key = folderOrderKey(nextParent);
-            Ordering.apply(peers, Ordering.read(db.prefs, key), row -> row.optString("id"));
-            List<String> ids = new ArrayList<>();
-            for (JSONObject row : peers) ids.add(row.optString("id"));
-            Ordering.move(db.prefs, key, ids, source, target, position > 0);
+        if (locked.contains(target) || !Collections.disjoint(locked, sources)) return false;
+        List<JSONObject> moving = new ArrayList<>();
+        for (String id : sources) {
+            JSONObject folder = folders.get(id);
+            if (folder == null) return false;
+            if (sources.stream().noneMatch(parent -> !id.equals(parent) && within(id, parent, folders))) moving.add(folder);
         }
-        Data.set(moving, "parent", nextParent);
-        db.save(lib(), "folder", moving);
-        openFolders.add(nextParent);
+        if (moving.isEmpty()) return false;
+        String parent = position == 0 || peer == null ? target : peer.optString("parent");
+        Set<String> movingIds = new LinkedHashSet<>();
+        for (JSONObject item : moving) {
+            String id = item.optString("id");
+            if (within(parent, id, folders)) { ui.toast("请选择此文件夹以外的位置"); return false; }
+            movingIds.add(id);
+        }
+        List<JSONObject> peers = new ArrayList<>();
+        Set<String> occupied = new HashSet<>();
+        for (JSONObject row : folders.values()) if (parent.equals(row.optString("parent"))) {
+            peers.add(row);
+            if (!movingIds.contains(row.optString("id"))) occupied.add(Data.fold(row.optString("name")));
+        }
+        for (JSONObject row : moving) if (!occupied.add(Data.fold(row.optString("name")))) {
+            ui.toast("目标位置已有同名文件夹");
+            return false;
+        }
+        peers.sort(Comparator.comparing(row -> Data.fold(row.optString("name"))));
+        String key = folderOrderKey(parent);
+        Ordering.apply(peers, Ordering.read(db.prefs, key), row -> row.optString("id"));
+        List<String> ids = new ArrayList<>();
+        for (JSONObject row : peers) ids.add(row.optString("id"));
+        for (String id : movingIds) if (!ids.contains(id)) ids.add(id);
+        for (JSONObject row : moving) Data.set(row, "parent", parent);
+        db.batch(lib(), Collections.singletonMap("folder", moving));
+        if (position != 0) Ordering.move(db.prefs, key, ids, movingIds, target, position > 0);
+        openFolders.add(parent);
         activity.getWindow().getDecorView().post(activity::refresh);
         return true;
     }
-    String folderPath(String id) {
-        if (id.isEmpty()) return "";
-        Map<String, JSONObject> choices = folderMap(records("folder"));
+    String folderPath(String id) { return folderPath(id, folderMap(records("folder"))); }
+    private static String folderPath(String id, Map<String,JSONObject> choices) {
         List<String> path = new ArrayList<>();
         Set<String> seen = new HashSet<>();
         while (!id.isEmpty() && seen.add(id)) {
@@ -184,10 +266,13 @@ final class Organizer {
         return map;
     }
     private List<JSONObject> sortedFolders(List<JSONObject> folders) {
-        folders.sort(Comparator.comparing(folder -> Data.fold(folderPath(folder.optString("id")))));
+        Map<String,JSONObject> byId = folderMap(folders);
+        Map<String,String> paths = new HashMap<>();
+        for (String id : byId.keySet()) paths.put(id, Data.fold(folderPath(id, byId)));
+        folders.sort(Comparator.comparing(folder -> paths.get(folder.optString("id"))));
         return folders;
     }
-    private boolean within(String id, String ancestor, Map<String, JSONObject> choices) {
+    private static boolean within(String id, String ancestor, Map<String, JSONObject> choices) {
         Set<String> seen = new HashSet<>();
         while (!id.isEmpty() && seen.add(id)) {
             if (id.equals(ancestor)) return true;
@@ -197,12 +282,13 @@ final class Organizer {
         }
         return false;
     }
-    Set<String> lockedIds() {
-        Map<String, JSONObject> choices = folderMap(records("folder"));
+    Set<String> lockedIds() { return lockedIds(records("folder"), activity.unlocked); }
+    static Set<String> lockedIds(List<JSONObject> files, Set<String> unlocked) {
+        Map<String, JSONObject> choices = folderMap(files);
         Set<String> result = new HashSet<>();
         for (JSONObject folder : choices.values()) {
             String locked = folder.optString("id");
-            if (folder.optString("pin").isEmpty() || activity.unlocked.contains(locked)) continue;
+            if (folder.optString("pin").isEmpty() || unlocked.contains(locked)) continue;
             for (String child : choices.keySet()) if (within(child, locked, choices)) result.add(child);
         }
         return result;
@@ -262,30 +348,41 @@ final class Organizer {
     }
     private void folderMenu(JSONObject folder, View anchor, float x, float y) {
         String id = folder.optString("id");
-        ui.menu(anchor, x, y, new String[]{"编辑名称、说明和自动标签", "新建子文件夹", "移动文件夹",
-                "设置或移除 PIN", "立即锁定", "移除文件夹"}, index -> {
-            switch (index) {
-                case 0: folderForm(folder, folder.optString("parent")); break;
-                case 1: folderForm(null, id); break;
-                case 2: moveFolder(folder); break;
-                case 3: setPin(folder); break;
-                case 4: activity.unlocked.remove(id); activity.refresh(); break;
-                case 5: ui.ask("移除文件夹", "将移除此文件夹及其子文件夹。素材会保留在素材库中。", "移除", () -> removeFolders(id)); break;
-            }
-        });
+        Set<String> batch = new LinkedHashSet<>(selectedFolders);
+        if (batch.isEmpty()) batch.add(id);
+        Map<String,Runnable> options = new LinkedHashMap<>();
+        if (batch.size() == 1) {
+            options.put("打开文件夹", () -> {
+                clearFolderSelection();
+                openFolders.add(id);
+                activity.scope(id, "", "");
+            });
+            options.put("编辑名称、说明和自动标签", () -> folderForm(folder, folder.optString("parent")));
+            options.put("新建子文件夹", () -> folderForm(null, id));
+            options.put("设置或移除 PIN", () -> setPin(folder));
+            options.put("立即锁定", () -> { activity.unlocked.remove(id); clearFolderSelection(); activity.refresh(); });
+        }
+        options.put("移动文件夹", () -> chooseMove(batch));
+        options.put("移除文件夹", () -> ui.ask("移除文件夹", "将移除所选文件夹和它们的子文件夹，素材会保留在库中。", "移除", () -> {
+            clearFolderSelection();
+            removeFolders(batch);
+        }));
+        List<String> labels = new ArrayList<>(options.keySet());
+        ui.searchableMenu(anchor, x, y, labels.toArray(new String[0]), action -> options.get(labels.get(action)).run());
     }
-    private void moveFolder(JSONObject folder) {
-        chooseParent("移动到", folder.optString("parent"), folder.optString("id"), parent -> {
-            if (!validFolder(folder, folder.optString("name"), parent)) return;
-            Data.set(folder, "parent", parent);
-            save("folder", folder);
-        });
+    private void chooseMove(Set<String> batch) {
+        List<ChipPicker.Entry> entries = folderEntries("");
+        Map<String,JSONObject> map = folderMap(records("folder"));
+        entries.removeIf(entry -> batch.stream().anyMatch(id -> within(entry.id, id, map)));
+        entries.add(0, new ChipPicker.Entry("", "素材库根目录", "", "素材库根目录"));
+        new ChipPicker(activity, "移动文件夹", entries, Collections.emptyList(), true, true, false,
+                ids -> { if (!ids.isEmpty()) dropFolders(batch, ids.get(0), 0); }).asList("搜索移动位置").show();
     }
     private void chooseParent(String title, String current, String excluded, Consumer<String> result) {
         List<ChipPicker.Entry> entries = folderEntries(excluded);
         entries.add(0, new ChipPicker.Entry("", "素材库根目录", "", "素材库根目录"));
         new ChipPicker(activity, title, entries, Collections.singletonList(current), true, true, false,
-                ids -> { if (!ids.isEmpty()) result.accept(ids.get(0)); }).show();
+                ids -> { if (!ids.isEmpty()) result.accept(ids.get(0)); }).asList("搜索文件夹").show();
     }
     List<ChipPicker.Entry> folderEntries(String excluded) {
         List<JSONObject> folders = sortedFolders(records("folder"));
@@ -295,7 +392,7 @@ final class Organizer {
         for (JSONObject folder : folders) {
             String id = folder.optString("id");
             if (!locked.contains(id) && (excluded.isEmpty() || !within(id, excluded, map)))
-                entries.add(new ChipPicker.Entry(id, folder.optString("name"), folder.optString("parent"), folderPath(id)));
+                entries.add(new ChipPicker.Entry(id, folder.optString("name"), folder.optString("parent"), folderPath(id, map)));
         }
         return entries;
     }
@@ -313,7 +410,7 @@ final class Organizer {
         return entries;
     }
     void pickTags(String title, List<String> selected, boolean add, Consumer<List<String>> completed) {
-        new ChipPicker(activity, title, tagEntries(selected), selected, false, false, add, completed).show();
+        new ChipPicker(activity, title, tagEntries(selected), selected, false, false, add, completed).asList("搜索标签").show();
     }
     private void setPin(JSONObject folder) {
         LinearLayout form = ui.dialogPanel();
@@ -327,10 +424,10 @@ final class Organizer {
                     save("folder", folder);
                 }).show();
     }
-    private void removeFolders(String id) {
+    private void removeFolders(Collection<String> ids) {
         Map<String, JSONObject> map = folderMap(records("folder"));
         List<String> removed = new ArrayList<>();
-        for (String candidate : map.keySet()) if (within(candidate, id, map)) removed.add(candidate);
+        for (String candidate : map.keySet()) if (ids.stream().anyMatch(id -> within(candidate, id, map))) removed.add(candidate);
         Map<String, List<JSONObject>> writes = new HashMap<>();
         List<JSONObject> items = new ArrayList<>();
         for (JSONObject item : records("item")) {
@@ -349,7 +446,7 @@ final class Organizer {
         new ChipPicker(activity, title, entries, visible, true, false, false, ids -> {
             ids.addAll(retained);
             action.accept(ids);
-        }).show();
+        }).asList("搜索文件夹").show();
     }
     void replaceFolders(JSONObject item, List<String> selected) {
         List<String> old = Data.list(item, "folders");
@@ -368,16 +465,20 @@ final class Organizer {
     }
     void newTag() { promptName("新建标签", "", name -> save("tag", Data.obj("id", Data.id(), "name", name))); }
     void renameTag(String tag) {
-        promptName("重命名或合并标签", tag, name -> rewriteTag(tag, name));
+        promptName("重命名或合并标签", tag, name -> rewriteTags(Collections.singleton(Data.fold(tag)), name));
     }
-    void deleteTag(String tag) {
-        ui.ask("移除标签", "将从素材、标签组和相关规则中移除 #" + tag, "移除", () -> rewriteTag(tag, ""));
+    void deleteTags(Collection<String> tags) {
+        if (tags.isEmpty()) return;
+        Set<String> keys = new HashSet<>();
+        for (String tag : tags) keys.add(Data.fold(tag));
+        ui.ask("删除标签", "将从素材、标签组和相关规则中移除 " + keys.size() + " 个标签。",
+                "删除", () -> rewriteTags(keys, ""));
     }
-    private boolean rewriteArray(JSONObject record, String field, String old, String replacement) {
+    private boolean rewriteArray(JSONObject record, String field, Set<String> old, String replacement) {
         Set<String> values = new LinkedHashSet<>();
         boolean changed = false;
         for (String value : Data.list(record, field)) {
-            if (Data.fold(value).equals(Data.fold(old))) {
+            if (old.contains(Data.fold(value))) {
                 changed = true;
                 if (!replacement.isEmpty()) values.add(replacement);
             } else values.add(value);
@@ -385,7 +486,7 @@ final class Organizer {
         if (changed) Data.set(record, field, new JSONArray(values));
         return changed;
     }
-    private void rewriteTag(String old, String replacement) {
+    private void rewriteTags(Set<String> old, String replacement) {
         Map<String, List<JSONObject>> writes = new LinkedHashMap<>();
         for (String kind : new String[]{"item","group","folder","action","smart"}) {
             List<JSONObject> updated = new ArrayList<>();
@@ -394,7 +495,7 @@ final class Organizer {
                 if ("smart".equals(kind)) {
                     JSONArray repaired = new JSONArray();
                     for (JSONObject rule : Data.objects(record.optJSONArray("rules"))) {
-                        if ("tag".equals(rule.optString("field")) && Data.fold(old).equals(Data.fold(rule.optString("value")))) {
+                        if ("tag".equals(rule.optString("field")) && old.contains(Data.fold(rule.optString("value")))) {
                             changed = true;
                             if (replacement.isEmpty()) continue;
                             Data.set(rule, "value", replacement);
@@ -411,17 +512,22 @@ final class Organizer {
         boolean alreadyExists = false;
         for (JSONObject entry : records("tag")) {
             String name = Data.fold(entry.optString("name"));
-            if (name.equals(Data.fold(old))) removed.add(entry.optString("id"));
+            if (old.contains(name)) removed.add(entry.optString("id"));
             else if (name.equals(Data.fold(replacement))) alreadyExists = true;
         }
         if (!alreadyExists && !replacement.isEmpty()) writes.put("tag", Collections.singletonList(Data.obj("id", Data.id(), "name", replacement)));
         db.edit(lib(), writes, Collections.singletonMap("tag", removed));
         String key = TagManager.favoriteKey(lib());
         Set<String> favorite = new HashSet<>(db.prefs.getStringSet(key, Collections.emptySet()));
-        if (favorite.remove(Data.fold(old))) {
+        if (favorite.removeAll(old)) {
             if (!replacement.isEmpty()) favorite.add(Data.fold(replacement));
             db.prefs.edit().putStringSet(key, favorite).apply();
         }
+        String randomKey = "random_scope_" + lib();
+        try {
+            JSONObject scope = new JSONObject(db.prefs.getString(randomKey, "{}"));
+            if (rewriteArray(scope, "tags", old, replacement)) db.prefs.edit().putString(randomKey, scope.toString()).apply();
+        } catch (JSONException ignored) {}
         activity.refresh();
     }
     void groupForm(JSONObject existing) {

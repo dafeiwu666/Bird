@@ -12,14 +12,15 @@ import java.io.File;
 import java.util.*;
 
 public final class CanvasEditor extends Activity {
-    private static final int PICK = 31;
+    private static final int PICK = 31, PICK_LIBRARY = 32;
     Ui ui;
     private Data db;
     private String library;
     private CanvasStore store;
     private final List<CanvasLayer> layers = new ArrayList<>();
     private final Set<String> lockedFolders = new HashSet<>();
-    private CanvasLayer selected;
+    private final Set<CanvasLayer> selected = new LinkedHashSet<>();
+    private final Set<String> unlockedFolders = new HashSet<>();
     private PictureCanvas stage;
     private TextView status;
     private TextView[] tools;
@@ -40,7 +41,7 @@ public final class CanvasEditor extends Activity {
     static void open(MainActivity activity, String library, Collection<String> selected) {
         Intent intent = new Intent(activity, CanvasEditor.class).putExtra("library", library);
         intent.putStringArrayListExtra("items", new ArrayList<>(selected));
-        intent.putStringArrayListExtra("lockedFolders", new ArrayList<>(activity.organizer.lockedIds()));
+        intent.putStringArrayListExtra(MainActivity.CANVAS_UNLOCKED, new ArrayList<>(activity.unlocked));
         activity.startActivity(intent);
     }
 
@@ -52,8 +53,10 @@ public final class CanvasEditor extends Activity {
         library = getIntent().getStringExtra("library");
         if (library == null || !library.matches("[a-zA-Z0-9_-]+")) { finish(); return; }
         store = new CanvasStore(db, library);
-        List<String> locks = getIntent().getStringArrayListExtra("lockedFolders");
-        if (locks != null) lockedFolders.addAll(locks);
+        List<String> unlocked = state == null ? getIntent().getStringArrayListExtra(MainActivity.CANVAS_UNLOCKED)
+                : state.getStringArrayList(MainActivity.CANVAS_UNLOCKED);
+        if (unlocked != null) unlockedFolders.addAll(unlocked);
+        refreshLocks();
         List<String> initial = getIntent().getStringArrayListExtra("items");
         if (state != null) {
             if (!restore(state.getString("canvas", ""))) return;
@@ -67,6 +70,10 @@ public final class CanvasEditor extends Activity {
         } else if (!store.draft().isEmpty() && !restore(store.draft())) return;
         build();
     }
+    private void refreshLocks() {
+        lockedFolders.clear();
+        lockedFolders.addAll(Organizer.lockedIds(db.all(library, "folder"), unlockedFolders));
+    }
     private boolean accessible(JSONObject item) {
         return canEdit(db, item) && Collections.disjoint(Data.list(item, "folders"), lockedFolders);
     }
@@ -74,7 +81,8 @@ public final class CanvasEditor extends Activity {
         try {
             JSONObject scene = new JSONObject(json);
             if (scene.optInt("version") != 1) throw new JSONException("version");
-            String chosen = scene.optString("selected");
+            List<String> chosen = Data.list(scene, "selectedLayers");
+            if (chosen.isEmpty() && !scene.optString("selected").isEmpty()) chosen.add(scene.optString("selected"));
             for (JSONObject item : Data.objects(scene.optJSONArray("layers"))) {
                 CanvasLayer layer = CanvasLayer.read(item);
                 if (layer == null) continue;
@@ -86,7 +94,7 @@ public final class CanvasEditor extends Activity {
                     return false;
                 }
                 layers.add(layer);
-                if (layer.id.equals(chosen)) selected = layer;
+                if (chosen.contains(layer.id)) selected.add(layer);
             }
             tool = Math.max(0, Math.min(ImageTone.COUNT - 1, scene.optInt("tool")));
             return true;
@@ -99,12 +107,14 @@ public final class CanvasEditor extends Activity {
     private String snapshot() {
         JSONArray serialized = new JSONArray();
         for (CanvasLayer layer : layers) serialized.put(layer.json());
-        return Data.obj("version", 1, "layers", serialized, "tool", tool,
-                "selected", selected == null ? "" : selected.id).toString();
+        JSONArray chosen = new JSONArray();
+        for (CanvasLayer layer : selected) chosen.put(layer.id);
+        return Data.obj("version", 1, "layers", serialized, "tool", tool, "selectedLayers", chosen).toString();
     }
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
         if (store != null) state.putString("canvas", snapshot());
+        state.putStringArrayList(MainActivity.CANVAS_UNLOCKED, new ArrayList<>(unlockedFolders));
     }
 
     private void build() {
@@ -198,13 +208,19 @@ public final class CanvasEditor extends Activity {
         top.addView(button, new LinearLayout.LayoutParams(0, -2, 1));
         if (!"关闭".equals(title)) ui.space(top, 3);
     }
-    CanvasLayer selectedLayer() { return selected; }
+    boolean isSelected(CanvasLayer layer) { return selected.contains(layer); }
+    boolean hasSelection() { return !selected.isEmpty(); }
     boolean isBusy() { return busy; }
     List<CanvasLayer> targets() {
-        return selected == null ? new ArrayList<>(layers) : Collections.singletonList(selected);
+        return new ArrayList<>(selected.isEmpty() ? layers : selected);
     }
     void select(CanvasLayer layer) {
-        selected = layer;
+        selected.clear();
+        if (layer != null) selected.add(layer);
+        refreshControls();
+    }
+    void toggleSelection(CanvasLayer layer) {
+        if (!selected.add(layer)) selected.remove(layer);
         refreshControls();
     }
     private void refreshControls() {
@@ -226,7 +242,8 @@ public final class CanvasEditor extends Activity {
         stage.invalidate();
     }
     private void updateStatus(int value, boolean mixed) {
-        String scope = selected == null ? "全部 " + layers.size() + " 张" : selected.name();
+        String scope = selected.isEmpty() ? "全部 " + layers.size() + " 张"
+                : selected.size() == 1 ? selected.iterator().next().name() : "已选 " + selected.size() + " 张";
         String number = mixed ? "混合" : value > 0 ? "+" + value : Integer.toString(value);
         status.setText(scope + "  ·  " + ImageTone.LABELS[tool] + " " + number);
     }
@@ -257,13 +274,14 @@ public final class CanvasEditor extends Activity {
     private void duplicate() {
         List<CanvasLayer> target = targets();
         if (target.isEmpty()) return;
-        CanvasLayer copy = null;
+        List<CanvasLayer> copies = new ArrayList<>();
         PointF offset = stage.copyOffset(target);
-        for (CanvasLayer layer : target) {
-            copy = layer.copy(offset.x, offset.y);
-            layers.add(copy);
+        for (CanvasLayer layer : target) copies.add(layer.copy(offset.x, offset.y));
+        layers.addAll(copies);
+        if (!selected.isEmpty()) {
+            selected.clear();
+            selected.addAll(copies);
         }
-        if (selected != null) selected = copy;
         refreshControls();
     }
     private void deletePrompt() {
@@ -271,7 +289,7 @@ public final class CanvasEditor extends Activity {
         if (target.isEmpty()) return;
         ui.ask("删除画布图层", "从画布移除 " + target.size() + " 张图片？素材库中的原图会保留。", "删除", () -> {
             layers.removeAll(target);
-            selected = null;
+            selected.removeAll(target);
             refreshControls();
         });
     }
@@ -283,24 +301,31 @@ public final class CanvasEditor extends Activity {
         });
     }
     private void chooseLibraryImages() {
-        List<JSONObject> items = new ArrayList<>();
-        for (JSONObject item : db.all(library, "item")) if (accessible(item)) items.add(item);
-        if (items.isEmpty()) { ui.toast("素材库里没有可添加的图片"); return; }
-        boolean[] checked = new boolean[items.size()];
-        String[] names = Ui.names(items).toArray(new String[0]);
-        ui.alert().setTitle("从素材库添加")
-                .setMultiChoiceItems(names, checked, (d, index, on) -> checked[index] = on)
-                .setNegativeButton("取消", null).setPositiveButton("添加", (d, index) -> {
-                    List<CanvasLayer> added = new ArrayList<>();
-                    for (int i = 0; i < checked.length; i++)
-                        if (checked[i]) added.add(new CanvasLayer(items.get(i), ""));
-                    arrange(added);
-                    refreshControls();
-                }).show();
+        Intent picker = new Intent(this, MainActivity.class).putExtra(MainActivity.CANVAS_LIBRARY, library);
+        picker.putStringArrayListExtra(MainActivity.CANVAS_UNLOCKED, new ArrayList<>(unlockedFolders));
+        startActivityForResult(picker, PICK_LIBRARY);
     }
     @Override protected void onActivityResult(int code, int result, Intent intent) {
         super.onActivityResult(code, result, intent);
-        if (code != PICK || result != RESULT_OK || intent == null) return;
+        if (result != RESULT_OK || intent == null) return;
+        if (code == PICK_LIBRARY) {
+            List<String> ids = intent.getStringArrayListExtra(MainActivity.CANVAS_ITEMS);
+            List<String> unlocked = intent.getStringArrayListExtra(MainActivity.CANVAS_UNLOCKED);
+            if (unlocked != null) {
+                unlockedFolders.clear();
+                unlockedFolders.addAll(unlocked);
+            }
+            refreshLocks();
+            List<CanvasLayer> added = new ArrayList<>();
+            if (ids != null) for (String id : ids) {
+                JSONObject item = db.find(library, "item", id);
+                if (accessible(item)) added.add(new CanvasLayer(item, ""));
+            }
+            arrange(added);
+            refreshControls();
+            return;
+        }
+        if (code != PICK) return;
         List<Uri> sources = Intake.streams(intent);
         if (sources.isEmpty()) return;
         AlertDialog progress = progress("正在添加图片…");

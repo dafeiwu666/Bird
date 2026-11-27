@@ -4,6 +4,7 @@ import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Rect;
 import android.view.View;
+import android.view.DragEvent;
 import android.view.ViewGroup;
 import android.view.animation.AccelerateInterpolator;
 import android.view.animation.DecelerateInterpolator;
@@ -23,12 +24,23 @@ final class GalleryMasonry extends ScrollView {
     private int columns = 2;
     private boolean updating;
     private boolean responsive;
+    private int dragSpeed;
+    private final int dragEdge;
+    private final int[] dragOrigin = new int[2];
+    private final Runnable autoScroll = new Runnable() {
+        @Override public void run() {
+            if (dragSpeed == 0 || !isAttachedToWindow() || !canScrollVertically(Integer.signum(dragSpeed))) return;
+            scrollBy(0, dragSpeed);
+            postOnAnimation(this);
+        }
+    };
 
     GalleryMasonry(Context context, Ui ui, Cells cells) {
         super(context);
         this.cells = cells;
         margin = ui.dp(5);
         gap = ui.dp(5);
+        dragEdge = ui.dp(76);
         setVerticalScrollBarEnabled(false);
         setClipToPadding(false);
         setPadding(0, 0, 0, ui.dp(76));
@@ -48,6 +60,36 @@ final class GalleryMasonry extends ScrollView {
     }
     void eachVisible(java.util.function.BiConsumer<Integer, View> callback) {
         wall.children.forEach(callback);
+    }
+    void trackDrag(DragEvent event, int contentTop) {
+        if (!(event.getLocalState() instanceof PressDrag.Item)
+                || !PressDrag.IMAGE.equals(((PressDrag.Item) event.getLocalState()).kind)) return;
+        switch (event.getAction()) {
+            case DragEvent.ACTION_DRAG_LOCATION:
+                getLocationOnScreen(dragOrigin);
+                int edge = Math.min(dragEdge, getHeight() / 3);
+                if (edge <= 0) return;
+                float at = event.getY() + contentTop - dragOrigin[1];
+                float speed = at < edge ? -(edge - at) / edge : at > getHeight() - edge
+                        ? (at - getHeight() + edge) / edge : 0f;
+                int next = Math.round(Math.max(-1f, Math.min(1f, speed)) * Math.max(1, dragEdge / 6));
+                if (dragSpeed != next) {
+                    dragSpeed = next;
+                    removeCallbacks(autoScroll);
+                    if (next != 0) postOnAnimation(autoScroll);
+                }
+                break;
+            case DragEvent.ACTION_DRAG_EXITED:
+            case DragEvent.ACTION_DROP:
+            case DragEvent.ACTION_DRAG_ENDED:
+                stopDragScroll();
+                break;
+        }
+    }
+    private void stopDragScroll() { dragSpeed = 0; removeCallbacks(autoScroll); }
+    @Override protected void onDetachedFromWindow() {
+        stopDragScroll();
+        super.onDetachedFromWindow();
     }
     @Override protected void onScrollChanged(int x, int y, int oldX, int oldY) {
         super.onScrollChanged(x, y, oldX, oldY);

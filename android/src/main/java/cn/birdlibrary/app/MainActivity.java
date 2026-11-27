@@ -44,6 +44,9 @@ public final class MainActivity extends Activity {
     private LinearLayout searchBar;
     private View addButton, editorButton;
     private boolean editingSelection;
+    static final String CANVAS_LIBRARY = "canvasPickerLibrary", CANVAS_UNLOCKED = "canvasPickerUnlocked",
+            CANVAS_ITEMS = "canvasPickerItems";
+    private boolean canvasPicker;
     private FrameLayout previewHost, previewToolbar;
     private LinearLayout previewPanel;
     private TextView previewToggle;
@@ -97,7 +100,16 @@ public final class MainActivity extends Activity {
         window.setNavigationBarContrastEnforced(false);
         window.getDecorView().getWindowInsetsController().setSystemBarsAppearance(0,
                 WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
-        library = db.active();
+        String pickerLibrary = getIntent().getStringExtra(CANVAS_LIBRARY);
+        ComponentName caller = getCallingActivity();
+        canvasPicker = caller != null && getPackageName().equals(caller.getPackageName())
+                && CanvasEditor.class.getName().equals(caller.getClassName())
+                && pickerLibrary != null && db.find(Data.DEFAULT, "library", pickerLibrary) != null;
+        library = canvasPicker ? pickerLibrary : db.active();
+        if (canvasPicker) {
+            List<String> sessionUnlocked = getIntent().getStringArrayListExtra(CANVAS_UNLOCKED);
+            if (sessionUnlocked != null) unlocked.addAll(sessionUnlocked);
+        }
         organizer = new Organizer(this);
         order = Math.max(0, Math.min(ORDERS.length - 1, db.prefs.getInt("order", 0)));
         if (state != null) {
@@ -106,6 +118,9 @@ public final class MainActivity extends Activity {
             tag = state.getString("tag", "");
             smart = state.getString("smart", "");
             query = state.getString("query", "");
+            try { filters = new JSONArray(state.getString("filters", "[]")); }
+            catch (JSONException ignored) {}
+            anyFilters = state.getBoolean("anyFilters");
             tagsPage = state.getBoolean("tagsPage");
             helpPage = state.getBoolean("helpPage");
             returnToTags = state.getBoolean("returnToTags");
@@ -117,9 +132,10 @@ public final class MainActivity extends Activity {
             ArrayList<String> exported = state.getStringArrayList("pendingExport");
             if (exported != null) pendingExport = new LinkedHashSet<>(exported);
         }
-        shuffle = db.prefs.getBoolean("shuffle_mode", false);
+        shuffle = !canvasPicker && db.prefs.getBoolean("shuffle_mode", false);
+        if (canvasPicker) editingSelection = true;
         render();
-        root.post(() -> HelpPage.firstOpen(this, this::checkFirstLaunchPermission));
+        if (!canvasPicker) root.post(() -> HelpPage.firstOpen(this, this::checkFirstLaunchPermission));
     }
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
@@ -128,6 +144,8 @@ public final class MainActivity extends Activity {
         state.putString("tag", tag);
         state.putString("smart", smart);
         state.putString("query", query);
+        state.putString("filters", filters.toString());
+        state.putBoolean("anyFilters", anyFilters);
         state.putBoolean("tagsPage", tagsPage);
         state.putBoolean("helpPage", helpPage);
         state.putBoolean("returnToTags", returnToTags);
@@ -155,7 +173,16 @@ public final class MainActivity extends Activity {
             root = ui.column();
             root.setFocusableInTouchMode(true);
             setContentView(root);
-            content = new FrameLayout(this);
+            content = new FrameLayout(this) {
+                private final int[] origin = new int[2];
+                @Override public boolean dispatchDragEvent(DragEvent event) {
+                    if (masonry != null && event.getLocalState() instanceof PressDrag.Item) {
+                        getLocationOnScreen(origin);
+                        masonry.trackDrag(event, origin[1]);
+                    }
+                    return super.dispatchDragEvent(event);
+                }
+            };
             ui.grow(root, content);
             backgroundLayer = new ImageView(this);
             backgroundLayer.setScaleType(ImageView.ScaleType.CENTER_CROP);
@@ -354,18 +381,34 @@ public final class MainActivity extends Activity {
         ui.space(page, 7);
         tagManager = new TagManager(this, page);
     }
-    void openTag(String name) {
-        scope("", name, "");
+    void openTag(String name) { openTags(Collections.singletonList(name)); }
+    void openTags(List<String> names) {
+        if (names.isEmpty()) return;
+        shuffle = false;
+        if (!canvasPicker) db.prefs.edit().putBoolean("shuffle_mode", false).apply();
+        resetScope();
+        if (names.size() == 1) tag = names.get(0);
+        else for (String name : names) filters.put(Data.obj("field", "tag", "value", name));
+        if (!canvasPicker) selected.clear();
+        displayGallery();
         returnToTags = true;
     }
     private void closeDrawer() {
         if (drawer != null) { drawer.dismiss(); drawer = null; drawerScroll = null; }
+        organizer.clearFolderSelection();
     }
     private void showDrawer(String screen) {
         boolean opening = drawer == null || !drawer.isShowing();
         boolean changedSection = !screen.equals(drawerSection);
         if (opening) {
             drawer = new Dialog(this, R.style.BirdDrawer);
+            Dialog opened = drawer;
+            drawer.setOnDismissListener(dialog -> {
+                if (drawer != opened) return;
+                drawer = null;
+                drawerScroll = null;
+                organizer.clearFolderSelection();
+            });
             drawer.getWindow().setWindowAnimations(0);
             drawerScroll = new ScrollView(this);
             drawerScroll.setFillViewport(true);
@@ -374,6 +417,7 @@ public final class MainActivity extends Activity {
         int position = !opening && (!changedSection || screen.equals("folders") || drawerSection.equals("folders"))
                 ? drawerScroll.getScrollY() : 0;
         drawerSection = screen;
+        if (!"folders".equals(screen)) organizer.clearFolderSelection();
         float zoom = appearance.percent(Appearance.DRAWER) / 100f;
         LinearLayout panel;
         ui.scale = zoom;
@@ -469,16 +513,18 @@ public final class MainActivity extends Activity {
     }
     private void drawerControls(LinearLayout panel) {
         boolean responsive = db.prefs.getBoolean("responsive_layout", false);
-        menuRow(panel, "布局方式", responsive ? "自适应" : "瀑布流", new String[]{"瀑布流", "自适应"}, choice -> {
-            db.prefs.edit().putBoolean("responsive_layout", choice == 1).apply();
-            displayGallery();
-        });
-        menuRow(panel, "排序方式", ORDERS[order], ORDERS, choice -> {
-            order = choice;
-            db.prefs.edit().putInt("order", order).apply();
-            displayGallery();
-        });
-        ui.separator(panel);
+        if (!canvasPicker) {
+            menuRow(panel, "布局方式", responsive ? "自适应" : "瀑布流", new String[]{"瀑布流", "自适应"}, choice -> {
+                db.prefs.edit().putBoolean("responsive_layout", choice == 1).apply();
+                displayGallery();
+            });
+            menuRow(panel, "排序方式", ORDERS[order], ORDERS, choice -> {
+                order = choice;
+                db.prefs.edit().putInt("order", order).apply();
+                displayGallery();
+            });
+            ui.separator(panel);
+        }
         Set<String> locked = organizer.lockedIds(), known = folderIds();
         int[] counts = new int[VIEWS.length];
         for (JSONObject item : db.all(library, "item")) {
@@ -494,32 +540,34 @@ public final class MainActivity extends Activity {
         panel.addView(ui.compact("标签管理", Integer.toString(organizer.tagEntries(Collections.emptyList()).size()), tagsPage,
                 () -> { if (!tagsPage) tagManagerGroup = ""; tagsPage = true; helpPage = false; returnToTags = false;
                     render(); }, null));
-        drawerView(panel, TRASH, counts[TRASH]);
-        ui.separator(panel);
-        Switch random = new Switch(this);
-        random.setText("随机模式");
-        random.setTextColor(ui.color(Ui.TEXT));
-        random.setTextSize(14 * ui.scale);
-        random.setPadding(ui.dp(7), 0, ui.dp(5), 0);
-        random.setMinHeight(ui.dp(36));
-        random.setChecked(shuffle);
-        random.setOnCheckedChangeListener((button, checked) -> {
-            shuffle = checked;
-            if (checked) randomSeed = new Random().nextInt();
-            db.prefs.edit().putBoolean("shuffle_mode", checked).apply();
-            selected.clear();
-            displayGallery();
-        });
-        panel.addView(random);
-        if (shuffle) {
-            row(panel, "随机筛选", "", () -> new RandomScope(this).show());
-            row(panel, "重新随机", "", this::randomFiltersChanged);
+        if (!canvasPicker) {
+            drawerView(panel, TRASH, counts[TRASH]);
+            ui.separator(panel);
+            Switch random = new Switch(this);
+            random.setText("随机模式");
+            random.setTextColor(ui.color(Ui.TEXT));
+            random.setTextSize(14 * ui.scale);
+            random.setPadding(ui.dp(7), 0, ui.dp(5), 0);
+            random.setMinHeight(ui.dp(36));
+            random.setChecked(shuffle);
+            random.setOnCheckedChangeListener((button, checked) -> {
+                shuffle = checked;
+                if (checked) randomSeed = new Random().nextInt();
+                db.prefs.edit().putBoolean("shuffle_mode", checked).apply();
+                selected.clear();
+                displayGallery();
+            });
+            panel.addView(random);
+            if (shuffle) {
+                row(panel, "随机筛选", "", () -> new RandomScope(this).show());
+                row(panel, "重新随机", "", this::randomFiltersChanged);
+            }
+            ui.separator(panel);
         }
-        ui.separator(panel);
         LinearLayout foldersRow = ui.row();
         LinearLayout disclosure = ui.compact(drawerSection.equals("folders") ? "▾  文件夹" : "›  文件夹", "", false,
                 () -> showDrawer(drawerSection.equals("folders") ? "" : "folders"), null);
-        PressDrag.drop(disclosure, ui, PressDrag.FOLDER, (item,x,y) -> organizer.dropFolder(item.id, "", 0));
+        PressDrag.drop(disclosure, ui, PressDrag.FOLDER, (item,x,y) -> organizer.dropFolders(item.ids, "", 0));
         ui.grow(foldersRow, disclosure);
         TextView add = ui.button("＋", Ui.PAPER, Ui.ACCENT, () -> {});
         add.setMinHeight(0); add.setPadding(0, 0, 0, 0);
@@ -528,6 +576,7 @@ public final class MainActivity extends Activity {
         foldersRow.addView(add, new LinearLayout.LayoutParams(ui.dp(38), ui.dp(36)));
         panel.addView(foldersRow);
         if (drawerSection.equals("folders")) organizer.folders(panel);
+        if (canvasPicker) return;
         ui.separator(panel);
         row(panel, "筛选规则", "", () -> organizer.rulesDialog(null));
         menuRow(panel, "素材范围", VIEWS[view], VIEWS, this::showView);
@@ -561,10 +610,10 @@ public final class MainActivity extends Activity {
     }
     private void showView(int target) {
         shuffle = false;
-        db.prefs.edit().putBoolean("shuffle_mode", false).apply();
+        if (!canvasPicker) db.prefs.edit().putBoolean("shuffle_mode", false).apply();
         resetScope();
         returnToTags = false;
-        selected.clear();
+        if (!canvasPicker) selected.clear();
         view = target;
         displayGallery();
     }
@@ -573,11 +622,11 @@ public final class MainActivity extends Activity {
     }
     void scope(String folder, String tag, String smart) {
         shuffle = false;
-        db.prefs.edit().putBoolean("shuffle_mode", false).apply();
+        if (!canvasPicker) db.prefs.edit().putBoolean("shuffle_mode", false).apply();
         resetScope();
         returnToTags = false;
         this.folder = folder; this.tag = tag; this.smart = smart;
-        selected.clear();
+        if (!canvasPicker) selected.clear();
         displayGallery();
     }
     void displayGallery() {
@@ -607,6 +656,14 @@ public final class MainActivity extends Activity {
     }
     @Override public void onBackPressed() {
         if (previewHost != null) { if (!previewSaving) closePreview(); return; }
+        if (canvasPicker && (tagsPage || helpPage || returnToTags)) {
+            if (tagsPage || helpPage) { tagsPage = false; helpPage = false; render(); }
+            else { resetScope(); returnToTags = false; tagsPage = true; render(); }
+            return;
+        }
+        if (canvasPicker) { finish(); return; }
+        if (organizer.clearFolderSelection()) return;
+        if (tagManager != null && tagManager.clearSelection()) return;
         if (editingSelection || !selected.isEmpty()) { clearSelection(); }
         else if (tagsPage || helpPage) { tagsPage = false; helpPage = false; render(); }
         else if (returnToTags) { resetScope(); returnToTags = false; tagsPage = true; render(); }
@@ -704,6 +761,7 @@ public final class MainActivity extends Activity {
             if (rule != null) name = rule.optString("name");
         } else if (view != 0) name = VIEWS[view];
         else if (shuffle) name = "随机模式";
+        else if (filters.length() > 0) name = filters.length() + " 条筛选规则";
         searchScope.setEllipsize(folder.isEmpty() ? TextUtils.TruncateAt.END : TextUtils.TruncateAt.START);
         searchScope.setVisibility(name.isEmpty() ? View.GONE : View.VISIBLE);
         searchScope.setContentDescription(name.isEmpty() ? null : "清除范围：" + name);
@@ -807,6 +865,7 @@ public final class MainActivity extends Activity {
         List<JSONObject> items = new ArrayList<>();
         RandomScope random = shuffle ? new RandomScope(this) : null;
         for (JSONObject item : accessible) {
+            if (canvasPicker && !CanvasEditor.canEdit(db, item)) continue;
             if (random != null) {
                 if (!item.optBoolean("trashed") && random.matches(item) && Rules.matches(item, "query", query)) items.add(item);
                 continue;
@@ -841,7 +900,7 @@ public final class MainActivity extends Activity {
         if (searchCount != null) searchCount.setText(Integer.toString(items.size()));
         Set<String> visibleIds = new HashSet<>();
         for (JSONObject item : displayed) visibleIds.add(item.optString("id"));
-        selected.retainAll(visibleIds);
+        if (!canvasPicker) selected.retainAll(visibleIds);
         masonry.showItems(items, columns(), db.prefs.getBoolean("responsive_layout", false));
         String message = items.isEmpty() ? emptyHeading() : null;
         if (!Objects.equals(emptyMessage, message)) {
@@ -934,12 +993,26 @@ public final class MainActivity extends Activity {
                 if (!editingSelection || CanvasEditor.canEdit(db, item)) selected.add(item.optString("id"));
             refreshSelection();
         }));
-        selectionBar.addView(ui.button("取消", Ui.BG, Ui.ACCENT, this::clearSelection));
-        if (editingSelection) selectionBar.addView(ui.button("开始编辑", Ui.BLUE, 0xffffffff, () -> {
+        selectionBar.addView(ui.button("取消", Ui.BG, Ui.ACCENT, canvasPicker ? this::finish : this::clearSelection));
+        if (editingSelection) selectionBar.addView(ui.button(canvasPicker ? "添加到画布" : "开始编辑", Ui.BLUE, 0xffffffff, () -> {
             if (selected.isEmpty()) { ui.toast("请选择至少一张图片"); return; }
-            List<String> ids = new ArrayList<>(selected);
-            clearSelection();
-            CanvasEditor.open(this, library, ids);
+            ArrayList<String> ids = new ArrayList<>(selected);
+            if (canvasPicker) {
+                Set<String> locked = organizer.lockedIds();
+                ids.removeIf(id -> {
+                    JSONObject item = db.find(library, "item", id);
+                    return !CanvasEditor.canEdit(db, item) || !Collections.disjoint(locked, Data.list(item, "folders"));
+                });
+                if (ids.isEmpty()) { ui.toast("没有可添加的图片"); return; }
+                Intent result = new Intent();
+                result.putStringArrayListExtra(CANVAS_ITEMS, ids);
+                result.putStringArrayListExtra(CANVAS_UNLOCKED, new ArrayList<>(unlocked));
+                setResult(RESULT_OK, result);
+                finish();
+            } else {
+                clearSelection();
+                CanvasEditor.open(this, library, ids);
+            }
         }));
     }
     void setTrash(List<JSONObject> items, boolean state) {

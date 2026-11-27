@@ -2,7 +2,7 @@ package cn.birdlibrary.app;
 
 import android.app.*;
 import android.content.Context;
-import android.text.*;
+import android.text.TextUtils;
 import android.view.*;
 import android.widget.*;
 import java.util.*;
@@ -24,6 +24,9 @@ final class ChipPicker {
     private final Consumer<List<String>> completed;
     private final Map<String, Entry> byId = new HashMap<>();
     private final Set<String> branch = new HashSet<>();
+    private final Set<String> expanded = new HashSet<>();
+    private final Map<String,List<Entry>> tree = new LinkedHashMap<>();
+    private String listSearch;
     private String parent = "";
     private EditText search;
     private Flow flow;
@@ -45,15 +48,26 @@ final class ChipPicker {
             byId.put(entry.id, entry);
             if (!entry.parent.isEmpty()) branch.add(entry.parent);
         }
+        for (Entry entry : entries) {
+            String parent = byId.containsKey(entry.parent) && !entry.parent.equals(entry.id) ? entry.parent : "";
+            tree.computeIfAbsent(parent, ignored -> new ArrayList<>()).add(entry);
+        }
+        for (String id : current) {
+            Set<String> path = new HashSet<>();
+            Entry entry = byId.get(id);
+            while (entry != null && !entry.parent.isEmpty() && path.add(entry.parent)) {
+                expanded.add(entry.parent);
+                entry = byId.get(entry.parent);
+            }
+        }
     }
+    ChipPicker asList(String searchLabel) { listSearch = searchLabel; return this; }
     void show() {
         LinearLayout body = ui.dialogPanel();
-        search = new EditText(activity);
-        search.setSingleLine(true);
-        search.setHint(folders ? "搜索文件夹或路径" : "搜索标签");
-        search.setContentDescription(folders ? "搜索文件夹" : "搜索标签");
-        body.addView(search);
-        if (folders) {
+        search = ui.searchField(listSearch != null ? listSearch : folders ? "搜索文件夹" : "搜索标签");
+        body.addView(search, new LinearLayout.LayoutParams(-1, ui.dp(43)));
+        ui.space(body, 7);
+        if (folders && listSearch == null) {
             crumb = ui.button("根目录", Ui.MINT, Ui.TEXT, () -> {
                 Entry current = parent.isEmpty() ? null : byId.get(parent);
                 parent = current == null ? "" : current.parent;
@@ -62,7 +76,7 @@ final class ChipPicker {
             });
             body.addView(crumb);
         }
-        flow = new Flow(activity, ui.dp(7), folders && single);
+        flow = new Flow(activity, ui.dp(listSearch == null ? 7 : 3), listSearch != null || folders && single);
         int maxHeight = ui.dp(Math.min(360, Math.max(100, activity.getResources().getConfiguration().screenHeightDp / 2 - 75)));
         scroll = new ScrollView(activity) {
             @Override protected void onMeasure(int width, int height) {
@@ -77,11 +91,7 @@ final class ChipPicker {
         count = ui.text("", 13, Ui.SUB, false);
         body.addView(count);
         if (addTags) body.addView(ui.button("＋ 新标签", Ui.MINT, Ui.ACCENT, this::createTag));
-        search.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence value, int start, int length, int after) {}
-            @Override public void onTextChanged(CharSequence value, int start, int before, int count) { refresh(true); }
-            @Override public void afterTextChanged(Editable value) {}
-        });
+        ui.watchSearch(search, () -> refresh(true));
         body.setFocusableInTouchMode(true);
         body.requestFocus();
         AlertDialog dialog = ui.alert().setTitle(title).setView(body)
@@ -112,16 +122,27 @@ final class ChipPicker {
             crumb.setText(current == null ? "根目录" : "‹ " + current.path);
             crumb.setEnabled(current != null);
         }
-        for (Entry entry : entries) {
+        if (listSearch != null && folders && needle.isEmpty()) {
+            appendTree("", 0, new HashSet<>());
+        } else for (Entry entry : entries) {
             if (needle.isEmpty() ? folders && !entry.parent.equals(parent)
                     : !Data.fold(entry.path).contains(needle)) continue;
-            flow.addView(chip(entry, !needle.isEmpty()));
+            flow.addView(chip(entry, !needle.isEmpty(), 0));
         }
         if (flow.getChildCount() == 0) flow.addView(ui.text("没有匹配项", 14, Ui.SUB, false));
         count.setText("已选 " + chosen.size() + " 项");
         if (top) scroll.scrollTo(0, 0);
     }
-    private View chip(Entry entry, boolean fullPath) {
+    private void appendTree(String parent, int depth, Set<String> visited) {
+        if (depth > 64) return;
+        for (Entry entry : tree.getOrDefault(parent, Collections.emptyList())) {
+            if (!visited.add(entry.id)) continue;
+            flow.addView(chip(entry, false, depth));
+            if (!entry.id.isEmpty() && expanded.contains(entry.id)) appendTree(entry.id, depth + 1, visited);
+        }
+    }
+    private View chip(Entry entry, boolean fullPath, int depth) {
+        if (listSearch != null) return listRow(entry, fullPath, depth);
         LinearLayout cell = ui.row();
         boolean selected = chosen.contains(entry.id);
         cell.setBackground(ui.bg(selected ? Ui.MINT : Ui.PAPER, 16, selected ? Ui.ACCENT : Ui.LINE));
@@ -155,6 +176,45 @@ final class ChipPicker {
             cell.addView(more, new LinearLayout.LayoutParams(ui.dp(42), ui.dp(44)));
         }
         return cell;
+    }
+    private View listRow(Entry entry, boolean fullPath, int depth) {
+        LinearLayout row = ui.row();
+        row.setPadding(ui.dp(5 + Math.min(7, depth) * 12), 0, ui.dp(7), 0);
+        boolean selected = chosen.contains(entry.id);
+        row.setBackground(ui.bg(selected ? Ui.LIME : Ui.PAPER, 8, 0));
+        row.setMinimumHeight(ui.dp(39));
+        if (folders) {
+            if (!fullPath && !entry.id.isEmpty() && branch.contains(entry.id)) {
+                TextView disclosure = ui.button(expanded.contains(entry.id) ? "▾" : "▸", Ui.PAPER, Ui.ACCENT, () -> {
+                    if (!expanded.add(entry.id)) expanded.remove(entry.id);
+                    refresh(false);
+                });
+                disclosure.setPadding(0, 0, 0, 0);
+                disclosure.setMinHeight(0);
+                disclosure.setContentDescription((expanded.contains(entry.id) ? "折叠 " : "展开 ") + entry.label);
+                row.addView(disclosure, new LinearLayout.LayoutParams(ui.dp(26), ui.dp(39)));
+            } else ui.space(row, 26);
+            View icon = new MainActivity.Mark(activity, "folders", ui.color(selected ? Ui.ACCENT : Ui.SUB));
+            row.addView(icon, new LinearLayout.LayoutParams(ui.dp(17), ui.dp(17)));
+        }
+        String label = fullPath ? entry.path : entry.label;
+        TextView name = ui.text(label, 14, selected ? Ui.ACCENT : Ui.TEXT, selected);
+        name.setPadding(ui.dp(7), 0, ui.dp(4), 0);
+        name.setSingleLine(true);
+        name.setEllipsize(TextUtils.TruncateAt.END);
+        ui.grow(row, name);
+        if (selected) row.addView(ui.text("✓", 15, Ui.ACCENT, true));
+        row.setSelected(selected);
+        row.setFocusable(true);
+        row.setContentDescription(label + (selected ? "，已选" : ""));
+        row.setOnClickListener(v -> {
+            if (single) {
+                chosen.clear();
+                chosen.add(entry.id);
+            } else if (!chosen.add(entry.id)) chosen.remove(entry.id);
+            refresh(false);
+        });
+        return row;
     }
     private static final class Flow extends ViewGroup {
         private final int gap;

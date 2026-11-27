@@ -1,6 +1,5 @@
 package cn.birdlibrary.app;
 
-import android.app.AlertDialog;
 import android.widget.*;
 import org.json.*;
 import java.util.*;
@@ -40,26 +39,22 @@ final class RandomScope {
     }
     void show() {
         LinearLayout panel = ui.dialogPanel();
-        Set<String> locked = activity.organizer.lockedIds();
-        LinkedHashMap<String,String> folderOptions = new LinkedHashMap<>();
-        for (JSONObject folder : activity.organizer.records("folder")) {
-            String id = folder.optString("id");
-            if (!locked.contains(id)) folderOptions.put(id, activity.organizer.folderPath(id));
+        List<ChipPicker.Entry> folders = activity.organizer.folderEntries("");
+        List<ChipPicker.Entry> tags = activity.organizer.tagEntries(Collections.emptyList());
+        List<ChipPicker.Entry> tagGroups = new ArrayList<>();
+        for (JSONObject group : activity.organizer.records("group")) {
+            String name = group.optString("name");
+            tagGroups.add(new ChipPicker.Entry(group.optString("id"), name, "", name));
         }
-        LinkedHashMap<String,String> tagOptions = new LinkedHashMap<>();
-        Set<String> tags = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
-        for (JSONObject item : activity.organizer.records("item"))
-            if (Collections.disjoint(locked, Data.list(item, "folders"))) tags.addAll(Data.list(item, "tags"));
-        for (JSONObject item : activity.organizer.records("tag")) tags.add(item.optString("name"));
-        for (String tag : tags) tagOptions.put(tag, tag);
-        LinkedHashMap<String,String> groupOptions = new LinkedHashMap<>();
-        for (JSONObject group : activity.organizer.records("group"))
-            groupOptions.put(group.optString("id"), group.optString("name"));
-        list(panel, "文件夹", "folders", folderOptions);
-        mode(panel, "所选文件夹需全部符合", "folderAll");
-        list(panel, "标签", "tags", tagOptions);
-        list(panel, "标签组", "groups", groupOptions);
-        mode(panel, "所选标签和标签组需全部符合", "tagAll");
+        tagGroups.sort(Comparator.comparing(entry -> Data.fold(entry.label)));
+        activity.section(panel, "文件夹范围");
+        list(panel, "文件夹", "folders", folders);
+        mode(panel, "文件夹匹配", "folderAll");
+        ui.separator(panel);
+        activity.section(panel, "标签范围");
+        list(panel, "标签", "tags", tags);
+        list(panel, "标签组", "groups", tagGroups);
+        mode(panel, "标签与标签组匹配", "tagAll");
         ui.alert().setTitle("随机模式筛选").setView(ui.scroll(panel))
                 .setNegativeButton("关闭", null).setNeutralButton("清空随机筛选", (d,n) -> {
                     activity.db.prefs.edit().remove(key).apply();
@@ -67,33 +62,40 @@ final class RandomScope {
                 }).show();
     }
     private void mode(LinearLayout panel, String title, String field) {
-        Switch toggle = new Switch(activity);
-        toggle.setText(title);
-        toggle.setChecked(selection.optBoolean(field));
-        toggle.setOnCheckedChangeListener((view, checked) -> { Data.set(selection, field, checked); save(); });
-        panel.addView(toggle);
-        ui.space(panel, 10);
+        LinearLayout row = ui.row();
+        ui.grow(row, ui.text(title, 13, Ui.SUB, true));
+        TextView any = ui.button("任一", Ui.MINT, Ui.TEXT, () -> {});
+        TextView all = ui.button("全部", Ui.MINT, Ui.TEXT, () -> {});
+        Runnable update = () -> {
+            boolean matchAll = selection.optBoolean(field);
+            any.setSelected(!matchAll);
+            all.setSelected(matchAll);
+            any.setBackground(ui.bg(matchAll ? Ui.PAPER : Ui.LIME, 10, 0));
+            all.setBackground(ui.bg(matchAll ? Ui.LIME : Ui.PAPER, 10, 0));
+        };
+        any.setOnClickListener(v -> { Data.set(selection, field, false); update.run(); save(); });
+        all.setOnClickListener(v -> { Data.set(selection, field, true); update.run(); save(); });
+        row.addView(any);
+        ui.space(row, 4);
+        row.addView(all);
+        panel.addView(row);
+        update.run();
     }
-    private void list(LinearLayout panel, String title, String field, LinkedHashMap<String,String> options) {
-        TextView button = ui.button(title + " · " + Data.list(selection, field).size(), Ui.MINT, Ui.TEXT, () -> {});
+    private void list(LinearLayout panel, String title, String field, List<ChipPicker.Entry> options) {
+        TextView button = ui.button("", Ui.MINT, Ui.TEXT, () -> {});
+        Runnable update = () -> {
+            int count = Data.list(selection, field).size();
+            button.setText((count == 0 ? "选择" : "") + title + (count == 0 ? "  ›" : "  ·  已选 " + count + "  ›"));
+        };
         panel.addView(button);
-        ui.space(panel, 7);
-        button.setOnClickListener(v -> {
-            if (options.isEmpty()) { ui.toast("此项暂无可选内容"); return; }
-            List<String> values = new ArrayList<>(options.keySet());
-            Set<String> checked = new LinkedHashSet<>(Data.list(selection, field));
-            boolean[] selected = new boolean[values.size()];
-            for (int i = 0; i < values.size(); i++) selected[i] = checked.contains(values.get(i));
-            ui.alert().setTitle("随机模式 · " + title)
-                    .setMultiChoiceItems(options.values().toArray(new String[0]), selected, (d,n,on) -> selected[n] = on)
-                    .setNegativeButton("取消", null).setPositiveButton("应用", (d,n) -> {
-                        for (int i = 0; i < values.size(); i++)
-                            if (selected[i]) checked.add(values.get(i)); else checked.remove(values.get(i));
-                        Data.set(selection, field, new JSONArray(checked));
-                        button.setText(title + " · " + checked.size());
-                        save();
-                    }).show();
-        });
+        update.run();
+        ui.space(panel, 6);
+        button.setOnClickListener(v -> new ChipPicker(activity, "随机筛选 · " + title, options,
+                Data.list(selection, field), "folders".equals(field), false, false, checked -> {
+            Data.set(selection, field, new JSONArray(checked));
+            update.run();
+            save();
+        }).asList("搜索" + title).show());
     }
     private void save() {
         activity.db.prefs.edit().putString(key, selection.toString()).apply();

@@ -21,9 +21,19 @@ final class PictureCanvas extends View {
     private final Map<String,Integer> rendered = new HashMap<>();
     private final Set<String> pending = new HashSet<>(), unavailable = new HashSet<>();
     private final TwoFingerTransform pinch = new TwoFingerTransform();
-    private boolean comparing, dragged, multi;
+    private boolean comparing, dragged, multi, held;
     private float startX, startY, lastX, lastY;
     private List<CanvasLayer> gestureLayers = Collections.emptyList();
+    private final Runnable selectOnHold = this::toggleHeldLayer;
+
+    private void toggleHeldLayer() {
+        CanvasLayer layer = hit(startX, startY);
+        if (layer == null) return;
+        held = true;
+        editor.toggleSelection(layer);
+        gestureLayers = editor.targets();
+        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+    }
 
     PictureCanvas(CanvasEditor editor, CanvasStore store, List<CanvasLayer> layers) {
         super(editor);
@@ -56,11 +66,10 @@ final class PictureCanvas extends View {
             canvas.drawText("点「添加」选择图片", getWidth() / 2f, getHeight() / 2f, paint);
             return;
         }
-        CanvasLayer selected = editor.selectedLayer();
-        for (CanvasLayer layer : layers) drawLayer(canvas, layer, selected, false);
-        if (selected != null) drawLayer(canvas, selected, selected, true);
+        for (CanvasLayer layer : layers) drawLayer(canvas, layer, false);
+        for (CanvasLayer layer : layers) if (editor.isSelected(layer)) drawLayer(canvas, layer, true);
     }
-    private void drawLayer(Canvas canvas, CanvasLayer layer, CanvasLayer selected, boolean outline) {
+    private void drawLayer(Canvas canvas, CanvasLayer layer, boolean outline) {
         String source = sourceKey(layer);
         Bitmap original = images.get(source);
         RectF area = rect(layer, original);
@@ -82,7 +91,7 @@ final class PictureCanvas extends View {
             paint.setPathEffect(null);
             paint.setStyle(Paint.Style.FILL);
         } else {
-            boolean showTone = ImageTone.edited(layer.tone) && (!comparing || selected != null && layer != selected);
+            boolean showTone = ImageTone.edited(layer.tone) && (!comparing || editor.hasSelection() && !editor.isSelected(layer));
             Bitmap adjusted = showTone ? images.get(layer.id) : null;
             if (original == null || showTone && (adjusted == null || rendered.getOrDefault(layer.id, -1) != layer.revision))
                 request(layer, source, showTone);
@@ -185,11 +194,13 @@ final class PictureCanvas extends View {
             case MotionEvent.ACTION_DOWN:
                 startX = lastX = event.getX();
                 startY = lastY = event.getY();
-                dragged = multi = false;
+                dragged = multi = held = false;
                 gestureLayers = editor.targets();
                 pinch.reset();
+                if (hit(startX, startY) != null) postDelayed(selectOnHold, 430);
                 return true;
             case MotionEvent.ACTION_POINTER_DOWN:
+                removeCallbacks(selectOnHold);
                 multi = true;
                 pinch.reset();
                 pinch.update(event);
@@ -205,6 +216,7 @@ final class PictureCanvas extends View {
                     if (pinch.update(event)) transform(pinch);
                 } else if (multi || dragged || Math.hypot(event.getX() - startX, event.getY() - startY)
                         > ViewConfiguration.get(getContext()).getScaledTouchSlop()) {
+                    removeCallbacks(selectOnHold);
                     dragged = true;
                     float dx = (event.getX() - lastX) / basis(), dy = (event.getY() - lastY) / basis();
                     for (CanvasLayer layer : gestureLayers) { layer.x += dx; layer.y += dy; }
@@ -214,16 +226,22 @@ final class PictureCanvas extends View {
                 invalidate();
                 return true;
             case MotionEvent.ACTION_UP:
-                if (!dragged && !multi) {
+                removeCallbacks(selectOnHold);
+                if (!dragged && !multi && !held) {
                     editor.select(hit(event.getX(), event.getY()));
                     performClick();
                 }
                 return true;
             case MotionEvent.ACTION_CANCEL:
+                removeCallbacks(selectOnHold);
                 return true;
             default:
                 return super.onTouchEvent(event);
         }
+    }
+    @Override protected void onDetachedFromWindow() {
+        removeCallbacks(selectOnHold);
+        super.onDetachedFromWindow();
     }
     @Override public boolean performClick() { super.performClick(); return true; }
 }

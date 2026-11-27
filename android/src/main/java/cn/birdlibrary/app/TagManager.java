@@ -1,8 +1,6 @@
 package cn.birdlibrary.app;
 
 import android.icu.text.AlphabeticIndex;
-import android.text.Editable;
-import android.text.TextWatcher;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.*;
@@ -12,6 +10,7 @@ import java.util.*;
 
 final class TagManager {
     private static final String ALL = "", UNGROUPED = "ungrouped", FAVORITES = "favorites";
+    private enum GroupChange { ADD, MOVE, REMOVE }
     private final MainActivity activity;
     private final Ui ui;
     private final Organizer organizer;
@@ -19,6 +18,8 @@ final class TagManager {
     private final ListView results;
     private final List<TagRow> rows = new ArrayList<>();
     private final BaseAdapter adapter;
+    private final Set<String> selected = new LinkedHashSet<>();
+    private final TextView selectionCount;
     private String query = "";
     private final List<String> visibleKeys = new ArrayList<>();
     private Map<String,String> names = Collections.emptyMap();
@@ -41,12 +42,7 @@ final class TagManager {
         tags.setPadding(ui.dp(7), 0, ui.dp(9), ui.dp(6));
         tags.setBackground(ui.bg(Ui.BG, 12, 0));
         split.addView(tags, new LinearLayout.LayoutParams(0, -1, 1));
-        EditText search = new EditText(activity);
-        search.setSingleLine(true);
-        search.setTextSize(14);
-        search.setTextColor(ui.color(Ui.TEXT));
-        search.setHintTextColor(ui.color(Ui.SUB));
-        search.setHint("搜索标签");
+        EditText search = ui.searchField("搜索标签");
         LinearLayout searchRow = ui.row();
         search.setTextSize(13);
         ui.grow(searchRow, search);
@@ -56,7 +52,10 @@ final class TagManager {
         });
         alphabetic.setContentDescription("恢复标签字母排序");
         searchRow.addView(alphabetic);
-        tags.addView(searchRow, new LinearLayout.LayoutParams(-1, ui.dp(36)));
+        tags.addView(searchRow, new LinearLayout.LayoutParams(-1, ui.dp(43)));
+        selectionCount = ui.text("", 12, Ui.ACCENT, true);
+        selectionCount.setOnClickListener(v -> clearSelection());
+        tags.addView(selectionCount, new LinearLayout.LayoutParams(-1, ui.dp(24)));
         results = new ListView(activity);
         results.setDivider(null);
         results.setItemsCanFocus(true);
@@ -70,12 +69,22 @@ final class TagManager {
             @Override public View getView(int index, View previous, ViewGroup parent) {
                 TagRow item = getItem(index);
                 if (item.key != null) {
-                    LinearLayout row = ui.compact(item.title, item.count, false, () -> activity.openTag(item.title), null);
-                    PressDrag.bind(row, ui, new PressDrag.Item(PressDrag.TAG, item.key, activity.tagManagerGroup),
+                    LinearLayout row = ui.compact(item.title, item.count, false, () -> {
+                        if (selected.isEmpty()) activity.openTag(item.title);
+                        else {
+                            if (!selected.add(item.key)) selected.remove(item.key);
+                            paintSelection();
+                        }
+                    }, null);
+                    row.setTag(item.key);
+                    paintRow(row, item.key);
+                    PressDrag.bind(row, ui, () -> {
+                                if (selected.add(item.key)) paintSelection();
+                            }, () -> new PressDrag.Item(PressDrag.TAG, item.key, activity.tagManagerGroup, selected),
                             (anchor,x,y) -> tagMenu(item, anchor, x, y));
                     PressDrag.drop(row, ui, PressDrag.TAG, (source,x,y) -> {
-                        if (source.id.equals(item.key) || !visibleKeys.contains(source.id)) return false;
-                        Ordering.move(activity.db.prefs, orderKey(), visibleKeys, source.id, item.key, y > row.getHeight() * .5f);
+                        if (source.ids.contains(item.key) || !visibleKeys.containsAll(source.ids)) return false;
+                        Ordering.move(activity.db.prefs, orderKey(), visibleKeys, source.ids, item.key, y > row.getHeight() * .5f);
                         results.post(TagManager.this::refresh);
                         return true;
                     });
@@ -88,14 +97,10 @@ final class TagManager {
         };
         results.setAdapter(adapter);
         ui.grow(tags, results);
-        search.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
-                query = Data.fold(s.toString().trim());
-                refresh();
-                results.setSelection(0);
-            }
-            @Override public void afterTextChanged(Editable s) {}
+        ui.watchSearch(search, () -> {
+            query = Data.fold(Ui.value(search));
+            refresh();
+            results.setSelection(0);
         });
         refresh();
     }
@@ -131,6 +136,7 @@ final class TagManager {
         if (!(selection.equals(ALL) || selection.equals(UNGROUPED) || selection.equals(FAVORITES))
                 && groups.stream().noneMatch(group -> selection.equals(group.optString("id")))) activity.tagManagerGroup = ALL;
         names = tags;
+        selected.retainAll(tags.keySet());
         Set<String> favorite = favorites();
         Set<String> ungrouped = new HashSet<>(tags.keySet());
         ungrouped.removeAll(grouped);
@@ -168,21 +174,42 @@ final class TagManager {
                 String key = record.getData();
                 visibleKeys.add(key);
                 if (custom.isEmpty())
-                    rows.add(new TagRow(record.getName().toString(), Integer.toString(counts.getOrDefault(key, 0)), key));
+                    rows.add(new TagRow(record.getName().toString(), (favorite.contains(key) ? "★ " : "") + counts.getOrDefault(key, 0), key));
             }
         }
         if (!custom.isEmpty()) {
             Ordering.apply(visibleKeys, custom, value -> value);
             for (String key : visibleKeys)
-                rows.add(new TagRow(tags.get(key), Integer.toString(counts.getOrDefault(key, 0)), key));
+                rows.add(new TagRow(tags.get(key), (favorite.contains(key) ? "★ " : "") + counts.getOrDefault(key, 0), key));
         }
         if (visibleKeys.isEmpty()) rows.add(new TagRow(query.isEmpty() ? "暂无标签" : "没有匹配的标签", "", null));
         adapter.notifyDataSetChanged();
+        paintSelection();
+    }
+    private void paintRow(View row, String key) {
+        boolean checked = selected.contains(key);
+        row.setSelected(checked);
+        row.setBackground(checked ? ui.bg(Ui.LIME, 8, 0) : null);
+    }
+    private void paintSelection() {
+        selectionCount.setText(selected.isEmpty() ? "" : "已选 " + selected.size() + " 个标签  ·  清除");
+        selectionCount.setVisibility(selected.isEmpty() ? View.INVISIBLE : View.VISIBLE);
+        for (int i = 0; i < results.getChildCount(); i++) {
+            View row = results.getChildAt(i);
+            if (row.getTag() instanceof String) paintRow(row, (String) row.getTag());
+        }
+    }
+    boolean clearSelection() {
+        if (selected.isEmpty()) return false;
+        selected.clear();
+        paintSelection();
+        return true;
     }
     private String orderKey() { return "tag_order_" + activity.library + "_" + activity.tagManagerGroup; }
     private void groupRow(String title, String key, int count, PressDrag.Menu hold) {
         LinearLayout row = ui.compact(title, Integer.toString(count), activity.tagManagerGroup.equals(key), () -> {
             activity.tagManagerGroup = key;
+            selected.clear();
             refresh();
             results.setSelection(0);
         }, null);
@@ -191,38 +218,82 @@ final class TagManager {
         rail.addView(row);
     }
     private boolean moveTag(PressDrag.Item source, String target) {
-        if (target.equals(source.scope) || !names.containsKey(source.id)) return false;
-        if (target.equals(FAVORITES)) {
-            Set<String> saved = favorites();
-            saved.add(source.id);
-            saveFavorites(saved);
-        } else {
-            List<JSONObject> changed = new ArrayList<>();
-            for (JSONObject group : organizer.records("group")) {
-                String id = group.optString("id");
-                List<String> tags = Data.list(group, "tags");
-                boolean found = tags.stream().anyMatch(name -> Data.fold(name).equals(source.id));
-                if (id.equals(target) && !found) tags.add(names.get(source.id));
-                else if (found && (target.equals(UNGROUPED) || id.equals(source.scope))) tags.removeIf(name -> Data.fold(name).equals(source.id));
-                else continue;
-                Data.set(group, "tags", new JSONArray(tags));
-                changed.add(group);
-            }
-            activity.db.batch(activity.library, Collections.singletonMap("group", changed));
-        }
+        if (target.equals(source.scope) || !names.keySet().containsAll(source.ids)) return false;
+        Set<String> keys = new LinkedHashSet<>(source.ids);
+        if (target.equals(FAVORITES)) changeFavorites(keys, true);
+        else if (target.equals(UNGROUPED)) changeMembership(keys, Collections.emptySet(), GroupChange.REMOVE, ALL);
+        else changeMembership(keys, Collections.singleton(target), GroupChange.MOVE, source.scope);
         results.post(this::refresh);
         return true;
     }
+    private void changeFavorites(Set<String> keys, boolean add) {
+        Set<String> saved = favorites();
+        if (add) saved.addAll(keys); else saved.removeAll(keys);
+        saveFavorites(saved);
+    }
+    private boolean realGroup(String key) {
+        return !key.equals(ALL) && !key.equals(UNGROUPED) && !key.equals(FAVORITES);
+    }
+    private void changeMembership(Set<String> keys, Set<String> destinations, GroupChange operation, String origin) {
+        List<JSONObject> changed = new ArrayList<>();
+        for (JSONObject group : organizer.records("group")) {
+            String id = group.optString("id");
+            List<String> tags = Data.list(group, "tags");
+            List<String> before = new ArrayList<>(tags);
+            boolean destination = destinations.contains(id);
+            if (operation != GroupChange.REMOVE && destination) {
+                Set<String> present = new HashSet<>();
+                for (String tag : tags) present.add(Data.fold(tag));
+                for (String key : keys) if (names.containsKey(key) && present.add(key)) tags.add(names.get(key));
+            } else if ((operation == GroupChange.MOVE && (!realGroup(origin) || id.equals(origin)))
+                    || operation == GroupChange.REMOVE && (destinations.isEmpty() || destination)) {
+                tags.removeIf(tag -> keys.contains(Data.fold(tag)));
+            }
+            if (before.equals(tags)) continue;
+            Data.set(group, "tags", new JSONArray(tags));
+            changed.add(group);
+        }
+        activity.db.batch(activity.library, Collections.singletonMap("group", changed));
+    }
+    private void pickGroups(String title, Set<String> keys, GroupChange operation) {
+        List<ChipPicker.Entry> entries = new ArrayList<>();
+        String origin = activity.tagManagerGroup;
+        for (JSONObject group : organizer.records("group")) {
+            String id = group.optString("id"), name = group.optString("name");
+            if (operation == GroupChange.MOVE && id.equals(origin)) continue;
+            if (operation == GroupChange.REMOVE && Data.list(group, "tags").stream().noneMatch(tag -> keys.contains(Data.fold(tag)))) continue;
+            entries.add(new ChipPicker.Entry(id, name, "", name));
+        }
+        if (entries.isEmpty()) { ui.toast("没有可选的标签组"); return; }
+        entries.sort(Comparator.comparing(entry -> Data.fold(entry.label)));
+        new ChipPicker(activity, title, entries, Collections.emptyList(), false, operation == GroupChange.MOVE, false, ids -> {
+            if (ids.isEmpty()) return;
+            changeMembership(keys, new LinkedHashSet<>(ids), operation, origin);
+            refresh();
+        }).asList("搜索标签组").show();
+    }
     private void tagMenu(TagRow item, View anchor, float x, float y) {
+        Set<String> keys = selected.isEmpty() ? Collections.singleton(item.key) : new LinkedHashSet<>(selected);
+        List<String> tags = new ArrayList<>();
+        for (String key : keys) if (names.containsKey(key)) tags.add(names.get(key));
         Set<String> favorite = favorites();
-        ui.menu(anchor,x,y,new String[]{favorite.contains(item.key) ? "移出常用标签" : "设为常用标签", "重命名或合并", "移除标签"}, option -> {
-            if (option == 0) {
-                if (!favorite.add(item.key)) favorite.remove(item.key);
-                saveFavorites(favorite);
+        Map<String,Runnable> menu = new LinkedHashMap<>();
+        menu.put("搜索包含标签的素材", () -> { clearSelection(); activity.openTags(tags); });
+        if (!favorite.containsAll(keys)) menu.put("设为常用标签", () -> { changeFavorites(keys, true); refresh(); });
+        if (!Collections.disjoint(favorite, keys)) menu.put("取消常用标签", () -> { changeFavorites(keys, false); refresh(); });
+        if (tags.size() == 1) menu.put("重命名或合并", () -> organizer.renameTag(tags.get(0)));
+        menu.put("添加到标签组", () -> pickGroups("添加到标签组", keys, GroupChange.ADD));
+        menu.put("移动到标签组", () -> pickGroups("移动到标签组", keys, GroupChange.MOVE));
+        menu.put("从标签组移除", () -> {
+            String group = activity.tagManagerGroup;
+            if (realGroup(group)) {
+                changeMembership(keys, Collections.singleton(group), GroupChange.REMOVE, group);
                 refresh();
-            } else if (option == 1) organizer.renameTag(item.title);
-            else organizer.deleteTag(item.title);
+            } else pickGroups("从标签组移除", keys, GroupChange.REMOVE);
         });
+        menu.put("删除标签", () -> organizer.deleteTags(tags));
+        List<String> labels = new ArrayList<>(menu.keySet());
+        ui.searchableMenu(anchor, x, y, labels.toArray(new String[0]), choice -> menu.get(labels.get(choice)).run());
     }
     private static final class TagRow {
         final String title, count, key;

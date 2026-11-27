@@ -156,15 +156,31 @@ final class Ui {
         menu(anchor, origin[0] + anchor.getWidth() / 2f, origin[1] + anchor.getHeight() / 2f, labels, choice);
     }
     void menu(View anchor, float x, float y, String[] labels, java.util.function.IntConsumer choice) {
+        menu(anchor, x, y, labels, false, choice);
+    }
+    void searchableMenu(View anchor, float x, float y, String[] labels, java.util.function.IntConsumer choice) {
+        menu(anchor, x, y, labels, true, choice);
+    }
+    private void menu(View anchor, float x, float y, String[] labels, boolean searchable,
+                      java.util.function.IntConsumer choice) {
         if (!anchor.isAttachedToWindow()) return;
         Rect visible = new Rect();
         anchor.getWindowVisibleDisplayFrame(visible);
-        int width = Math.min(dp(234), visible.width() - dp(14));
+        int width = Math.min(dp(searchable ? 268 : 234), visible.width() - dp(14));
         if (width <= 0) return;
         LinearLayout content = column();
         content.setPadding(dp(5), dp(5), dp(5), dp(5));
         ScrollView scroll = scroll(content);
-        PopupWindow popup = new PopupWindow(scroll, width, -2, true);
+        LinearLayout menu = column();
+        menu.setFocusableInTouchMode(true);
+        EditText search = searchable ? searchField("搜索菜单") : null;
+        if (search != null) {
+            LinearLayout.LayoutParams field = new LinearLayout.LayoutParams(-1, dp(41));
+            field.setMargins(dp(5), dp(5), dp(5), 0);
+            menu.addView(search, field);
+        }
+        grow(menu, scroll);
+        PopupWindow popup = new PopupWindow(menu, width, -2, true);
         int opacity = appearance == null ? 92 : Math.max(60, appearance.percent(Appearance.TOOLBAR_OPACITY));
         popup.setBackgroundDrawable(bgAlpha(PAPER, 14, LINE, opacity));
         popup.setElevation(dp(12));
@@ -174,7 +190,18 @@ final class Ui {
             int index = i;
             content.addView(compact(labels[i], "", false, () -> { popup.dismiss(); choice.accept(index); }, null));
         }
-        int height = Math.min(visible.height() - dp(14), dp(10 + labels.length * 36));
+        if (search != null) {
+            watchSearch(search, () -> {
+                String query = Data.fold(value(search));
+                for (int i = 0; i < labels.length; i++)
+                    content.getChildAt(i).setVisibility(Data.fold(labels[i]).contains(query) ? View.VISIBLE : View.GONE);
+                scroll.scrollTo(0, 0);
+            });
+            popup.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                    | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+            menu.requestFocus();
+        }
+        int height = Math.min(visible.height() - dp(14), dp(10 + labels.length * 36 + (searchable ? 46 : 0)));
         popup.setHeight(height);
         int left = Math.max(visible.left + dp(7), Math.min((int) x + dp(7), visible.right - width - dp(7)));
         int top = (int) y + dp(10);
@@ -183,6 +210,25 @@ final class Ui {
         // Popup coordinates are screen-relative, even when the handle is in the drawer's window.
         popup.setIsLaidOutInScreen(true);
         popup.showAtLocation(anchor, Gravity.TOP | Gravity.LEFT, left, top);
+    }
+    EditText searchField(String label) {
+        EditText input = new EditText(activity);
+        input.setSingleLine(true);
+        input.setTextSize(14 * scale);
+        input.setTextColor(color(TEXT));
+        input.setHintTextColor(color(SUB));
+        input.setHint(label);
+        input.setContentDescription(label);
+        input.setPadding(dp(12), 0, dp(9), 0);
+        input.setBackground(bg(BG, 11, LINE));
+        return input;
+    }
+    void watchSearch(EditText input, Runnable changed) {
+        input.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence text, int start, int before, int count) { changed.run(); }
+            @Override public void afterTextChanged(android.text.Editable text) {}
+        });
     }
     EditText field(LinearLayout panel, String name, String initial, int type) {
         panel.addView(text(name, 13, SUB, true));
