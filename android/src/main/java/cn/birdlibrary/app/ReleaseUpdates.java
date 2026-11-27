@@ -8,11 +8,8 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.provider.Settings;
-import org.json.JSONArray;
-import org.json.JSONObject;
 import java.io.*;
 import java.net.*;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.util.Arrays;
@@ -22,8 +19,7 @@ import java.util.concurrent.Executors;
 
 final class ReleaseUpdates {
     private static final String REPO = "dafeiwu666/Bird";
-    private static final String API = "https://api.github.com/repos/" + REPO + "/releases/latest";
-    private static final String DOWNLOAD = "https://github.com/" + REPO + "/releases/download/";
+    private static final String RELEASES = "https://github.com/" + REPO + "/releases/";
     private static final int MAX_APK = 64 * 1024 * 1024;
     private static final ExecutorService NETWORK = Executors.newSingleThreadExecutor();
 
@@ -38,25 +34,12 @@ final class ReleaseUpdates {
         AlertDialog progress = busy(activity, "正在检查 GitHub 发行版…");
         NETWORK.execute(() -> {
             try {
-                JSONObject release = fetchLatest();
-                String tag = release.getString("tag_name");
+                String tag = latestTag();
                 String version = tag.replaceFirst("^v", "");
                 boolean newer = compare(version, current.versionName) > 0;
-                String name = "Bird-" + version + ".apk";
-                JSONArray assets = release.getJSONArray("assets");
-                String address = "";
-                for (int i = 0; i < assets.length(); i++) {
-                    JSONObject asset = assets.getJSONObject(i);
-                    String url = asset.optString("browser_download_url");
-                    if (name.equals(asset.optString("name")) && url.equals(DOWNLOAD + tag + "/" + name)) {
-                        address = url;
-                        break;
-                    }
-                }
-                String apk = address;
+                String apk = RELEASES + "download/" + tag + "/Bird-" + version + ".apk";
                 done(activity, progress, () -> {
                     if (!newer) message(activity, "已是最新版本", "当前安装 Bird " + current.versionName);
-                    else if (apk.isEmpty()) message(activity, "发现 Bird " + version, "这个发行版暂未提供 Android 安装包。");
                     else new AlertDialog.Builder(activity).setTitle("发现 Bird " + version)
                             .setMessage("当前版本 " + current.versionName + "。覆盖安装会保留 Bird 素材库。")
                             .setNegativeButton("取消", null)
@@ -74,7 +57,7 @@ final class ReleaseUpdates {
             File temp = null;
             try {
                 temp = File.createTempFile("bird-update-", ".apk", activity.getCacheDir());
-                HttpURLConnection connection = connect(url, false);
+                HttpURLConnection connection = connectDownload(url);
                 try (InputStream input = connection.getInputStream(); OutputStream output = new FileOutputStream(temp)) {
                     copy(input, output, MAX_APK);
                 } finally { connection.disconnect(); }
@@ -119,33 +102,43 @@ final class ReleaseUpdates {
         catch (RuntimeException error) { message(activity, "无法打开系统安装界面", "可通过 GitHub Releases 下载 APK。"); }
     }
 
-    private static JSONObject fetchLatest() throws Exception {
-        HttpURLConnection connection = connect(API, true);
-        try (InputStream input = connection.getInputStream(); ByteArrayOutputStream body = new ByteArrayOutputStream()) {
-            copy(input, body, 1024 * 1024);
-            return new JSONObject(new String(body.toByteArray(), StandardCharsets.UTF_8));
+    private static String latestTag() throws IOException {
+        URL latest = new URL(RELEASES + "latest");
+        HttpURLConnection connection = open(latest);
+        try {
+            int status = connection.getResponseCode();
+            if (status == 404) throw new IOException("GitHub 暂无可访问的正式发行版。");
+            String location = connection.getHeaderField("Location");
+            String tagPrefix = RELEASES + "tag/";
+            if (status >= 300 && status < 400 && location != null) {
+                String target = new URL(latest, location).toString();
+                if (target.startsWith(tagPrefix)) return target.substring(tagPrefix.length());
+            }
+            throw new IOException("无法从 GitHub 读取正式发行版（HTTP " + status + "）。");
         } finally { connection.disconnect(); }
     }
-    private static HttpURLConnection connect(String address, boolean json) throws IOException {
+    private static HttpURLConnection open(URL url) throws IOException {
+        HttpURLConnection connection = (HttpURLConnection) url.openConnection();
+        connection.setConnectTimeout(12000);
+        connection.setReadTimeout(15000);
+        connection.setInstanceFollowRedirects(false);
+        connection.setRequestProperty("User-Agent", "Bird-Android");
+        return connection;
+    }
+    private static HttpURLConnection connectDownload(String address) throws IOException {
         for (int redirects = 0; redirects < 5; redirects++) {
             URL url = new URL(address);
             String host = url.getHost();
-            if (!"https".equals(url.getProtocol()) || !(json ? "api.github.com".equals(host)
-                    : "github.com".equals(host) || "release-assets.githubusercontent.com".equals(host)
+            if (!"https".equals(url.getProtocol()) || !("github.com".equals(host) || "release-assets.githubusercontent.com".equals(host)
                     || "objects.githubusercontent.com".equals(host))) throw new IOException("GitHub 返回了无法验证的下载地址。");
-            HttpURLConnection connection = (HttpURLConnection) url.openConnection();
-            connection.setConnectTimeout(12000);
-            connection.setReadTimeout(15000);
-            connection.setInstanceFollowRedirects(false);
-            connection.setRequestProperty("User-Agent", "Bird-Android");
-            if (json) connection.setRequestProperty("Accept", "application/vnd.github+json");
+            HttpURLConnection connection = open(url);
             int status = connection.getResponseCode();
             if (status == 200) return connection;
             String destination = connection.getHeaderField("Location");
             connection.disconnect();
-            if (!json && status >= 300 && status < 400 && destination != null) {
+            if (status >= 300 && status < 400 && destination != null) {
                 address = new URL(url, destination).toString();
-            } else if (status == 404) throw new IOException("GitHub 暂无可访问的正式发行版。");
+            } else if (status == 404) throw new IOException("这个 GitHub 发行版暂未提供 Android 安装包。");
             else throw new IOException("GitHub 返回 HTTP " + status + "。");
         }
         throw new IOException("GitHub 下载地址重定向次数过多。");
