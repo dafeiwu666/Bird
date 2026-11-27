@@ -6,6 +6,7 @@ import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.view.Gravity;
 import android.view.View;
@@ -36,7 +37,14 @@ final class HoldRing {
     private void showRing(float rawX, float rawY, long durationMs, Runnable onComplete) {
         pendingStart = null;
         if (cancelled || anchor == null || !anchor.isAttachedToWindow()) return;
-        int size = ui.dp(56);
+        int size = ui.dp(74);
+        int gap = ui.dp(12);
+        Rect visible = new Rect();
+        anchor.getWindowVisibleDisplayFrame(visible);
+        int left = Math.max(visible.left, Math.min(visible.right - size, Math.round(rawX) - size / 2));
+        int top = Math.round(rawY) - size - gap;
+        if (top < visible.top) top = Math.min(visible.bottom - size, Math.round(rawY) + gap);
+        top = Math.max(visible.top, top);
         ring = new RingView(anchor.getContext(), ui);
         ring.setScaleX(0.76f);
         ring.setScaleY(0.76f);
@@ -47,7 +55,7 @@ final class HoldRing {
         popup.setBackgroundDrawable(null);
         popup.setIsLaidOutInScreen(true);
         try {
-            popup.showAtLocation(anchor, Gravity.TOP | Gravity.LEFT, Math.round(rawX - size / 2f), Math.round(rawY - size / 2f));
+            popup.showAtLocation(anchor, Gravity.TOP | Gravity.LEFT, left, top);
         } catch (RuntimeException ignored) {
             popup = null;
             return;
@@ -125,13 +133,13 @@ final class HoldRing {
 
         RingView(Context context, Ui ui) {
             super(context);
-            stroke = ui.dp(3.4f);
+            stroke = ui.dp(5.2f);
             halo.setStyle(Paint.Style.STROKE);
             halo.setStrokeWidth(stroke + ui.dp(2.5f));
-            halo.setColor(0x55121622);
+            halo.setColor(0xa0121622);
             track.setStyle(Paint.Style.STROKE);
             track.setStrokeWidth(stroke);
-            track.setColor(0x4dffffff);
+            track.setColor(0x76ffffff);
             arc.setStyle(Paint.Style.STROKE);
             arc.setStrokeWidth(stroke);
             arc.setStrokeCap(Paint.Cap.ROUND);

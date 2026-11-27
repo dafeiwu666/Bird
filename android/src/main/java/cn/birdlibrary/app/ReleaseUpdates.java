@@ -8,18 +8,25 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.provider.Settings;
+import android.util.Xml;
 import java.io.*;
 import java.net.*;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import org.json.JSONObject;
+import org.json.JSONException;
+import org.xmlpull.v1.XmlPullParser;
+import org.xmlpull.v1.XmlPullParserException;
 
 final class ReleaseUpdates {
     private static final String REPO = "dafeiwu666/Bird";
     private static final String RELEASES = "https://github.com/" + REPO + "/releases/";
+    private static final String RELEASE_API = "https://api.github.com/repos/" + REPO + "/releases/latest";
     private static final int MAX_APK = 64 * 1024 * 1024;
     private static final ExecutorService NETWORK = Executors.newSingleThreadExecutor();
 
@@ -46,7 +53,12 @@ final class ReleaseUpdates {
                             .setPositiveButton("下载更新", (d, n) -> download(activity, apk, version)).show();
                 });
             } catch (Exception e) {
-                done(activity, progress, () -> message(activity, "检查更新", reason(e)));
+                done(activity, progress, () -> activity.ui.alert().setTitle("检查更新").setMessage(reason(e))
+                        .setNegativeButton("关闭", null)
+                        .setPositiveButton("打开发布页", (d, which) -> {
+                            try { activity.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(RELEASES))); }
+                            catch (RuntimeException error) { activity.ui.toast("无法打开浏览器"); }
+                        }).show());
             }
         });
     }
@@ -103,21 +115,96 @@ final class ReleaseUpdates {
     }
 
     private static String latestTag() throws IOException {
-        URL latest = new URL(fresh(RELEASES + "latest"));
+        try {
+            return apiTag();
+        } catch (IOException apiError) {
+            try { return redirectTag(); }
+            catch (IOException redirectError) {
+                try { return feedTag(); }
+                catch (IOException feedError) {
+                    apiError.addSuppressed(redirectError);
+                    apiError.addSuppressed(feedError);
+                    throw apiError;
+                }
+            }
+        }
+    }
+    private static String apiTag() throws IOException {
+        HttpURLConnection connection = open(new URL(RELEASE_API));
+        try {
+            connection.setRequestProperty("Accept", "application/vnd.github+json");
+            connection.setRequestProperty("Cache-Control", "no-cache");
+            int status = connection.getResponseCode();
+            if (status != 200) throw new IOException("GitHub 更新接口返回 HTTP " + status + "。");
+            try (InputStream input = connection.getInputStream()) {
+                ByteArrayOutputStream response = new ByteArrayOutputStream();
+                copy(input, response, 512 * 1024);
+                JSONObject release = new JSONObject(response.toString(StandardCharsets.UTF_8.name()));
+                String tag = release.optString("tag_name");
+                if (release.optBoolean("draft") || release.optBoolean("prerelease") || !releaseTag(tag))
+                    throw new IOException("GitHub 未返回有效的正式发行版。");
+                return tag;
+            } catch (JSONException error) {
+                throw new IOException("GitHub 返回的发行版信息格式无效。", error);
+            }
+        } finally { connection.disconnect(); }
+    }
+    private static boolean releaseTag(String tag) {
+        return tag.matches("v?[0-9]{1,6}(\\.[0-9]{1,6}){2}");
+    }
+    private static String redirectTag() throws IOException {
+        URL latest = new URL(RELEASES + "latest");
         HttpURLConnection connection = open(latest);
         try {
             int status = connection.getResponseCode();
-            if (status == 404) throw new IOException("GitHub 暂无可访问的正式发行版。");
             String location = connection.getHeaderField("Location");
-            URL tagPrefix = new URL(RELEASES + "tag/");
             if (status >= 300 && status < 400 && location != null) {
-                URL target = new URL(latest, location);
-                if ("https".equals(target.getProtocol()) && latest.getHost().equals(target.getHost())
-                        && target.getPath().startsWith(tagPrefix.getPath()))
-                    return target.getPath().substring(tagPrefix.getPath().length());
+                String tag = tagFromLink(new URL(latest, location));
+                if (tag != null) return tag;
             }
             throw new IOException("无法从 GitHub 读取正式发行版（HTTP " + status + "）。");
         } finally { connection.disconnect(); }
+    }
+    private static String feedTag() throws IOException {
+        URL feed = new URL(RELEASES.substring(0, RELEASES.length() - 1) + ".atom");
+        HttpURLConnection connection = open(feed);
+        try {
+            int status = connection.getResponseCode();
+            if (status != 200) throw new IOException("GitHub 发行版订阅源返回 HTTP " + status + "。");
+            try (InputStream input = connection.getInputStream()) {
+                ByteArrayOutputStream body = new ByteArrayOutputStream();
+                copy(input, body, 512 * 1024);
+                XmlPullParser xml = Xml.newPullParser();
+                xml.setInput(new ByteArrayInputStream(body.toByteArray()), "UTF-8");
+                int entryDepth = -1;
+                for (int event = xml.next(); event != XmlPullParser.END_DOCUMENT; event = xml.next()) {
+                    if (event == XmlPullParser.START_TAG && "entry".equals(xml.getName())) {
+                        entryDepth = xml.getDepth();
+                    } else if (event == XmlPullParser.END_TAG && xml.getDepth() == entryDepth) {
+                        entryDepth = -1;
+                    } else if (event == XmlPullParser.START_TAG && entryDepth > 0
+                            && xml.getDepth() == entryDepth + 1 && "link".equals(xml.getName())
+                            && "alternate".equals(xml.getAttributeValue(null, "rel"))) {
+                        String target = xml.getAttributeValue(null, "href");
+                        if (target != null) {
+                            String tag = tagFromLink(new URL(feed, target));
+                            if (tag != null) return tag;
+                        }
+                    }
+                }
+            } catch (XmlPullParserException error) {
+                throw new IOException("GitHub 发行版订阅源格式无效。", error);
+            }
+            throw new IOException("GitHub 发行版订阅源中没有可用版本。");
+        } finally { connection.disconnect(); }
+    }
+    private static String tagFromLink(URL target) {
+        String prefix = "/" + REPO + "/releases/tag/";
+        String path = target.getPath();
+        if (!"https".equals(target.getProtocol()) || !"github.com".equalsIgnoreCase(target.getHost())
+                || !path.startsWith(prefix)) return null;
+        String tag = path.substring(prefix.length());
+        return releaseTag(tag) ? tag : null;
     }
     private static String fresh(String address) {
         return address + "?bird-check=" + System.currentTimeMillis();
@@ -132,7 +219,13 @@ final class ReleaseUpdates {
         return connection;
     }
     private static HttpURLConnection connectDownload(String address) throws IOException {
-        address = fresh(address);
+        try { return followDownload(address); }
+        catch (IOException first) {
+            try { return followDownload(fresh(address)); }
+            catch (IOException retry) { first.addSuppressed(retry); throw first; }
+        }
+    }
+    private static HttpURLConnection followDownload(String address) throws IOException {
         for (int redirects = 0; redirects < 5; redirects++) {
             URL url = new URL(address);
             String host = url.getHost();

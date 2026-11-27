@@ -372,6 +372,7 @@ final class Preview {
         }
         void transform(float turn, float factor) {
             if (media == null) return;
+            media.animate().cancel();
             rotation = (rotation + turn) % 360f;
             zoom = Math.max(.25f, Math.min(7, zoom * factor));
             media.setRotation(rotation);
@@ -384,6 +385,21 @@ final class Preview {
             float limitY = getHeight() * Math.max(0, zoom - 1) / 2f;
             media.setTranslationX(Math.max(-limitX, Math.min(limitX, media.getTranslationX() + dx)));
             media.setTranslationY(Math.max(-limitY, Math.min(limitY, media.getTranslationY() + dy)));
+        }
+        void resetPosition() {
+            if (media == null) return;
+            zoom = 1f;
+            rotation = 0f;
+            if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                media.animate().rotation(0f).translationX(0f).translationY(0f)
+                        .scaleX(1f).scaleY(1f).setDuration(190).start();
+            } else {
+                media.setRotation(0f);
+                media.setTranslationX(0f);
+                media.setTranslationY(0f);
+                media.setScaleX(1f);
+                media.setScaleY(1f);
+            }
         }
         void play() { if (animation != null) animation.start(); }
         void pause() { if (animation != null) animation.stop(); }
@@ -700,16 +716,18 @@ final class Preview {
         else ui.menu(anchor, x, y, labels, choice);
     }
     private void options(View anchor, float x, float y) {
+        Map<String,Runnable> menu = new LinkedHashMap<>();
+        if (anchor != null && activeSlide != null && activeSlide.media != null)
+            menu.put("复原图片位置", activeSlide::resetPosition);
         if (item.optBoolean("trashed")) {
-            choices(anchor, x, y, "回收站", new String[]{"恢复", "永久删除"}, choice -> {
-                if (choice == 0) { activity.setTrash(Collections.singletonList(item), false); dialog.dismiss(); }
-                else ui.ask("永久删除", item.optString("name"), "删除", () -> {
-                    activity.job("正在删除…", () -> { db.purge(library, item); return "已永久删除"; }); dialog.dismiss();
-                });
-            });
+            menu.put("恢复", () -> { activity.setTrash(Collections.singletonList(item), false); dialog.dismiss(); });
+            menu.put("永久删除", () -> ui.ask("永久删除", item.optString("name"), "删除", () -> {
+                activity.job("正在删除…", () -> { db.purge(library, item); return "已永久删除"; }); dialog.dismiss();
+            }));
+            List<String> labels = new ArrayList<>(menu.keySet());
+            choices(anchor, x, y, "回收站", labels.toArray(new String[0]), index -> menu.get(labels.get(index)).run());
             return;
         }
-        Map<String,Runnable> menu = new LinkedHashMap<>();
         File file = db.file(item);
         if (isImage(item)) {
             menu.put("框选标注", () -> region(file, true, false));

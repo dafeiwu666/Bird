@@ -28,6 +28,18 @@ public final class GalleryCapture extends Service {
     }
     static String permission() { return Build.VERSION.SDK_INT >= 33 ? Manifest.permission.READ_MEDIA_IMAGES : Manifest.permission.READ_EXTERNAL_STORAGE; }
     static boolean allowed(Context context) { return context.checkSelfPermission(permission()) == PackageManager.PERMISSION_GRANTED; }
+    static boolean canRequest(Activity activity) {
+        return !Data.get(activity).prefs.getBoolean("gallery_permission_requested_" + permission(), false)
+                || activity.shouldShowRequestPermissionRationale(permission());
+    }
+    static void request(Activity activity, int requestCode) {
+        Data.get(activity).prefs.edit().putBoolean("gallery_permission_requested_" + permission(), true).apply();
+        activity.requestPermissions(new String[]{permission()}, requestCode);
+    }
+    static Intent permissionSettings(Context context) {
+        return new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", context.getPackageName(), null));
+    }
     static int seconds(Data db, String side) {
         String key = "share_" + side;
         return Math.max(1, Math.min(1800, db.prefs.getInt(key + "_seconds", db.prefs.getInt(key + "_minutes", 3) * 60)));

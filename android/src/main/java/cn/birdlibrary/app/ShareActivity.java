@@ -105,10 +105,12 @@ public final class ShareActivity extends Activity {
         ui.space(panel, 18);
         AlertDialog dialog = new AlertDialog.Builder(this, R.style.BirdDialog).setTitle("允许访问图库")
                 .setView(panel).setOnCancelListener(d -> finish()).create();
-        panel.addView(ui.button("选择照片权限", Ui.BLUE, Ui.TEXT, () -> {
+        boolean canRequest = GalleryCapture.canRequest(this);
+        panel.addView(ui.button(canRequest ? "授予照片读取权限" : "前往系统设置", Ui.BLUE, Ui.TEXT, () -> {
             dialog.dismiss();
             requesting = true;
-            requestPermissions(new String[]{GalleryCapture.permission()}, 41);
+            if (canRequest) GalleryCapture.request(this, 41);
+            else startActivityForResult(GalleryCapture.permissionSettings(this), 42);
         }));
         ui.space(panel, 8);
         panel.addView(ui.button("取消分享", Ui.MINT, Ui.TEXT, () -> { dialog.dismiss(); finish(); }));
@@ -157,6 +159,13 @@ public final class ShareActivity extends Activity {
         super.onDestroy();
     }
 
+    @Override protected void onActivityResult(int code, int result, Intent data) {
+        super.onActivityResult(code, result, data);
+        if (code != 42 || isFinishing()) return;
+        requesting = false;
+        if (GalleryCapture.allowed(this)) startJob();
+        else finish();
+    }
     @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] result) {
         super.onRequestPermissionsResult(code, permissions, result);
         if (code != 41) return;

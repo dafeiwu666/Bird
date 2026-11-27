@@ -43,6 +43,11 @@ public final class MainActivity extends Activity {
     private int keyboardBottom;
     private LinearLayout searchBar;
     private View addButton;
+    private FrameLayout previewHost, previewToolbar;
+    private LinearLayout previewPanel;
+    private TextView previewToggle;
+    private boolean previewFromTags, previewFromHelp, previewSaving;
+    private int previewSettingsScroll;
     private ImageView backgroundLayer;
     private LinearLayout selectionBar;
     private EditText searchInput;
@@ -110,7 +115,7 @@ public final class MainActivity extends Activity {
         }
         shuffle = db.prefs.getBoolean("shuffle_mode", false);
         render();
-        root.post(() -> HelpPage.firstOpen(this));
+        root.post(() -> HelpPage.firstOpen(this, this::checkFirstLaunchPermission));
     }
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
@@ -157,8 +162,9 @@ public final class MainActivity extends Activity {
                 safe = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
                 keyboardBottom = insets.getInsets(WindowInsets.Type.ime()).bottom;
                 pageHost.setPadding(safe.left, safe.top, safe.right, Math.max(safe.bottom, keyboardBottom));
-                placeHandle();
                 placeAddButton();
+                placeHandle();
+                placePreviewChrome();
                 return WindowInsets.CONSUMED;
             });
             content.requestApplyInsets();
@@ -212,21 +218,23 @@ public final class MainActivity extends Activity {
         content.addView(toggle, position);
         content.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> placeHandle());
         toggle.setOnTouchListener(new View.OnTouchListener() {
-            private float x, y, top;
+            private float x, y, left, top;
             private boolean dragging;
             @Override public boolean onTouch(View v, MotionEvent event) {
                 switch (event.getActionMasked()) {
                     case MotionEvent.ACTION_DOWN:
-                        x = event.getRawX(); y = event.getRawY(); top = toggle.getY(); dragging = false;
+                        x = event.getRawX(); y = event.getRawY(); left = toggle.getX(); top = toggle.getY(); dragging = false;
                         return true;
                     case MotionEvent.ACTION_MOVE:
                         float dx = event.getRawX() - x, dy = event.getRawY() - y;
                         if (Math.hypot(dx, dy) > ViewConfiguration.get(MainActivity.this).getScaledTouchSlop()) dragging = true;
-                        if (dragging) toggle.setY(clamp(top + dy, handleTop(), handleTop() + handleTravel()));
+                        if (dragging) moveHandle(left + dx, top + dy);
                         return true;
                     case MotionEvent.ACTION_UP:
                         if (dragging) {
-                            appearance.setPosition(Appearance.HANDLE_Y, (toggle.getY() - handleTop()) / Math.max(1, handleTravel()));
+                            Rect limits = handleLimits();
+                            appearance.setPosition(Appearance.HANDLE_X, (toggle.getX() - limits.left) / Math.max(1, limits.width()));
+                            appearance.setPosition(Appearance.HANDLE_Y, (toggle.getY() - limits.top) / Math.max(1, limits.height()));
                         } else toggle.performClick();
                         return true;
                     case MotionEvent.ACTION_CANCEL: placeHandle(); return true;
@@ -235,13 +243,34 @@ public final class MainActivity extends Activity {
             }
         });
     }
-    private int handleTop() { return safe.top + ui.dp(56); }
-    private int handleTravel() {
-        return Math.max(0, content.getHeight() - Math.max(safe.bottom, keyboardBottom) - ui.dp(54) - handleTop());
+    private Rect handleLimits() {
+        int size = ui.dp(45), edge = ui.dp(8);
+        int left = safe.left + edge;
+        int top = safe.top + edge + (searchBar == null ? 0 : ui.dp(48));
+        return new Rect(left, top, Math.max(left, content.getWidth() - safe.right - edge - size),
+                Math.max(top, content.getHeight() - safe.bottom - edge - size));
+    }
+    private void moveHandle(float x, float y) {
+        Rect limits = handleLimits();
+        x = clamp(x, limits.left, limits.right);
+        y = clamp(y, limits.top, limits.bottom);
+        if (addButton != null) {
+            int size = ui.dp(45), gap = ui.dp(6);
+            float left = content.getWidth() - safe.right - ui.dp(65);
+            float top = content.getHeight() - safe.bottom - ui.dp(65);
+            float allowedX = left - gap - size, allowedY = top - gap - size;
+            if (x > allowedX && y > allowedY) {
+                if (x - allowedX < y - allowedY && allowedX >= limits.left) x = allowedX;
+                else y = Math.max(allowedY, limits.top);
+            }
+        }
+        handle.setX(x);
+        handle.setY(y);
     }
     private void placeHandle() {
-        handle.setX(safe.left + ui.dp(12));
-        handle.setY(handleTop() + handleTravel() * appearance.position(Appearance.HANDLE_Y, 0));
+        Rect limits = handleLimits();
+        moveHandle(limits.left + limits.width() * appearance.position(Appearance.HANDLE_X, 0),
+                limits.top + limits.height() * appearance.position(Appearance.HANDLE_Y, 0));
         handle.setVisibility(keyboardBottom > safe.bottom ? View.GONE : View.VISIBLE);
     }
     private static float clamp(float value, float min, float max) { return Math.max(min, Math.min(max, value)); }
@@ -253,6 +282,8 @@ public final class MainActivity extends Activity {
         if (addButton != null) addButton.setBackground(ui.bgAlpha(Ui.MINT, 26, Ui.LINE, toolbarOpacity));
         if (searchBar != null) searchBar.setBackground(ui.bgAlpha(Ui.PAPER, 14, Ui.LINE,
                 appearance.percent(Appearance.SEARCH_OPACITY)));
+        if (searchScope != null) searchScope.setTextColor(ui.color(Ui.ACCENT));
+        if (empty != null) empty.setBackground(ui.bg(Ui.PAPER, 24, Ui.LINE));
     }
     private void mountAddButton() {
         TextView button = ui.button("＋", Ui.MINT, Ui.TEXT, this::pickPhotos);
@@ -302,6 +333,7 @@ public final class MainActivity extends Activity {
         boolean changedSection = !screen.equals(drawerSection);
         if (opening) {
             drawer = new Dialog(this, R.style.BirdDrawer);
+            drawer.getWindow().setWindowAnimations(0);
             drawerScroll = new ScrollView(this);
             drawerScroll.setFillViewport(true);
             drawer.setContentView(drawerScroll);
@@ -322,23 +354,43 @@ public final class MainActivity extends Activity {
         if (opening) drawer.show();
         else if (changedSection) ui.enter(panel, 5);
         Window window = drawer.getWindow();
-        int pixels = Math.min(ui.dp(264 * zoom), Math.max(ui.dp(100), pageHost.getWidth() - safe.left - safe.right - ui.dp(24)));
-        int available = pageHost.getHeight() - safe.top - safe.bottom;
-        int height = Math.max(ui.dp(100), Math.min(ui.dp(570), available - ui.dp(57)));
+        Rect bounds = drawerBounds(zoom);
         window.setGravity(Gravity.LEFT | Gravity.TOP);
-        window.setLayout(pixels, height);
         WindowManager.LayoutParams attrs = window.getAttributes();
-        int maxX = panelTravel(true, pixels), maxY = panelTravel(false, height);
-        attrs.x = safe.left + ui.dp(10) + Math.round(maxX * appearance.position(Appearance.PANEL_X, 0));
-        int initialY = Math.min(maxY, ui.dp(43));
-        attrs.y = safe.top + ui.dp(10) + Math.round(maxY * appearance.position(Appearance.PANEL_Y, initialY / (float) Math.max(1, maxY)));
+        boolean reposition = opening || attrs.width != bounds.width() || attrs.height != bounds.height();
+        attrs.width = bounds.width();
+        attrs.height = bounds.height();
+        if (reposition) {
+            attrs.x = bounds.left;
+            attrs.y = bounds.top;
+        }
         window.setAttributes(attrs);
         window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
         window.setDimAmount(.12f);
+        if (opening && android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            scroll.setPivotX(clamp(handle.getX() + handle.getWidth() / 2f - bounds.left, 0, bounds.width()));
+            scroll.setPivotY(clamp(handle.getY() + handle.getHeight() / 2f - bounds.top, 0, bounds.height()));
+            scroll.setAlpha(0f);
+            scroll.setScaleX(.12f);
+            scroll.setScaleY(.12f);
+            scroll.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(235)
+                    .setInterpolator(new android.view.animation.DecelerateInterpolator(1.4f)).start();
+        }
     }
-    private int panelTravel(boolean horizontal, int size) {
-        int available = horizontal ? content.getWidth() - safe.left - safe.right : content.getHeight() - safe.top - safe.bottom;
-        return Math.max(0, available - size - ui.dp(20));
+    private Rect drawerBounds(float zoom) {
+        int edge = ui.dp(8);
+        int left = safe.left + edge, right = content.getWidth() - safe.right - edge;
+        int top = safe.top + edge + (searchBar == null ? 0 : ui.dp(48));
+        int bottom = content.getHeight() - safe.bottom - edge;
+        int width = Math.max(1, Math.min(ui.dp(264 * zoom), right - left));
+        int height = Math.max(1, Math.min(ui.dp(570), bottom - top));
+        float centerX = handle.getX() + handle.getWidth() / 2f;
+        float centerY = handle.getY() + handle.getHeight() / 2f;
+        float x = centerX < (left + right) / 2f ? handle.getX() : handle.getX() + handle.getWidth() - width;
+        float y = centerY < (top + bottom) / 2f ? handle.getY() : handle.getY() + handle.getHeight() - height;
+        int panelX = Math.round(clamp(x, left, Math.max(left, right - width)));
+        int panelY = Math.round(clamp(y, top, Math.max(top, bottom - height)));
+        return new Rect(panelX, panelY, panelX + width, panelY + height);
     }
     private LinearLayout drawerPanel(String screen) {
         LinearLayout panel = ui.column();
@@ -365,20 +417,18 @@ public final class MainActivity extends Activity {
                 if (drawer == null || drawer.getWindow() == null) return false;
                 Window window = drawer.getWindow();
                 WindowManager.LayoutParams attrs = window.getAttributes();
-                int left = safe.left + ui.dp(10), top = safe.top + ui.dp(10);
-                int maxX = panelTravel(true, attrs.width), maxY = panelTravel(false, attrs.height);
+                int edge = ui.dp(8);
+                int left = safe.left + edge, top = handleLimits().top;
+                int right = Math.max(left, content.getWidth() - safe.right - edge - attrs.width);
+                int bottom = Math.max(top, content.getHeight() - safe.bottom - edge - attrs.height);
                 if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
                     x = event.getRawX(); y = event.getRawY(); initialX = attrs.x; initialY = attrs.y;
                     v.getParent().requestDisallowInterceptTouchEvent(true); return true;
                 }
                 if (event.getActionMasked() == MotionEvent.ACTION_MOVE) {
-                    attrs.x = (int) clamp(initialX + event.getRawX() - x, left, left + maxX);
-                    attrs.y = (int) clamp(initialY + event.getRawY() - y, top, top + maxY);
+                    attrs.x = (int) clamp(initialX + event.getRawX() - x, left, right);
+                    attrs.y = (int) clamp(initialY + event.getRawY() - y, top, bottom);
                     window.setAttributes(attrs); return true;
-                }
-                if (event.getActionMasked() == MotionEvent.ACTION_UP) {
-                    appearance.setPosition(Appearance.PANEL_X, (attrs.x - left) / (float) Math.max(1, maxX));
-                    appearance.setPosition(Appearance.PANEL_Y, (attrs.y - top) / (float) Math.max(1, maxY));
                 }
                 return true;
             }
@@ -523,6 +573,7 @@ public final class MainActivity extends Activity {
         if (drawer != null && drawer.isShowing()) showDrawer(drawerSection);
     }
     @Override public void onBackPressed() {
+        if (previewHost != null) { if (!previewSaving) closePreview(); return; }
         if (!selected.isEmpty()) { selected.clear(); updateGrid(); }
         else if (tagsPage || helpPage) { tagsPage = false; helpPage = false; render(); }
         else if (returnToTags) { resetScope(); returnToTags = false; tagsPage = true; render(); }
@@ -1025,11 +1076,12 @@ public final class MainActivity extends Activity {
             } catch (IOException error) { ui.toast("无法恢复默认外观"); }
         }));
         ui.separator(panel);
-        section(panel, "分享与图库匹配");
-        row(panel, "照片读取权限", GalleryCapture.allowed(this) ? "已授权" : "允许读取分享时间窗口内的图片", () ->
-                requestPermissions(new String[]{GalleryCapture.permission()}, 81));
-        shareWindow(panel, "before", "分享前 · 最后一张");
-        shareWindow(panel, "after", "分享后 · 第一张");
+        section(panel, "分享抓图");
+        TextView captureHelp = ui.text("分享图片会直接收藏。分享网页或文字时，Bird 可以抓取你在分享前后下载或截图保存到相册的图片。", 13, Ui.SUB, false);
+        captureHelp.setPadding(ui.dp(7), ui.dp(2), ui.dp(7), ui.dp(5));
+        panel.addView(captureHelp);
+        shareWindow(panel, "before", "分享前抓取最后保存的图片");
+        shareWindow(panel, "after", "分享后抓取第一张保存的图片");
         section(panel, "素材库");
         row(panel, "导出素材清单", "保存为 CSV", () ->
                 startActivityForResult(document(Intent.ACTION_CREATE_DOCUMENT, "text/csv").putExtra(Intent.EXTRA_TITLE, "Bird 素材清单.csv"), EXPORT_CSV));
@@ -1043,115 +1095,237 @@ public final class MainActivity extends Activity {
     }
     private void appearanceScale(LinearLayout panel, String label, String key, int min, int max) {
         row(panel, label, appearance.percent(key) + "%", () -> {
-            LinearLayout body = ui.dialogPanel();
-            AppearancePreview preview = addAppearancePreview(body);
-            preview.set(key, appearance.percent(key));
-            TextView value = ui.text(appearance.percent(key) + "%", 20, Ui.ACCENT, true);
-            body.addView(value);
+            LinearLayout controls = openPreview(label);
+            int original = appearance.percent(key);
+            TextView value = ui.text(original + "%", 18, Ui.ACCENT, true);
+            controls.addView(value);
             SeekBar slider = new SeekBar(this);
             slider.setContentDescription(label);
             slider.setMax(max - min);
-            slider.setProgress(appearance.percent(key) - min);
+            slider.setProgress(original - min);
+            boolean showToolbar = Appearance.DRAWER.equals(key) || Appearance.TOOLBAR_OPACITY.equals(key);
+            updateScalePreview(key, original, showToolbar);
             slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
                 @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
                     value.setText((progress + min) + "%");
-                    preview.set(key, progress + min);
+                    updateScalePreview(key, progress + min, showToolbar);
                 }
                 @Override public void onStartTrackingTouch(SeekBar bar) {}
                 @Override public void onStopTrackingTouch(SeekBar bar) {}
             });
-            body.addView(slider);
-            if (Appearance.OPACITY.equals(key)) body.addView(ui.text("0% 隐藏图片，100% 完整显示", 12, Ui.SUB, false));
-            AlertDialog dialog = ui.alert().setTitle(label).setView(body)
-                    .setNegativeButton("取消", null).setNeutralButton("默认", (d,n) -> {
-                        storeScale(key, Appearance.defaultPercent(key));
-                    }).setPositiveButton("保存", (d,n) -> storeScale(key, slider.getProgress() + min)).create();
-            dialog.setOnDismissListener(d -> applyAppearance());
-            dialog.show();
+            controls.addView(slider);
+            LinearLayout actions = previewActions(controls, () -> {
+                appearance.setPercent(key, slider.getProgress() + min);
+                closePreview();
+            });
+            actions.addView(ui.button("默认", Ui.PAPER, Ui.ACCENT,
+                    () -> slider.setProgress(Appearance.defaultPercent(key) - min)), 1);
         });
     }
-    private void storeScale(String key, int number) {
-        appearance.setPercent(key, number);
+    private void updateScalePreview(String key, int value, boolean showToolbar) {
+        appearance.previewPercent(key, value);
+        applyAppearance();
         if (Appearance.WALL.equals(key)) updateGrid();
+        if (showToolbar) showPreviewToolbar();
+    }
+    private LinearLayout openPreview(String title) {
+        previewSettingsScroll = drawerScroll == null ? 0 : drawerScroll.getScrollY();
+        closeDrawer();
+        previewFromTags = tagsPage;
+        previewFromHelp = helpPage;
+        if (tagsPage || helpPage) {
+            tagsPage = helpPage = false;
+            render();
+        }
+        previewHost = new FrameLayout(this);
+        previewHost.setClickable(true);
+        previewHost.setElevation(ui.dp(24));
+        pageHost.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        handle.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        if (addButton != null) addButton.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        content.addView(previewHost, new FrameLayout.LayoutParams(-1, -1));
+        previewPanel = ui.column();
+        previewPanel.setPadding(ui.dp(12), ui.dp(7), ui.dp(12), ui.dp(9));
+        ui.floatingSurface(previewPanel);
+        previewPanel.setBackground(ui.bg(Ui.PAPER, 17, Ui.LINE));
+        previewHost.addView(previewPanel, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+        previewToggle = ui.button("隐藏控件", Ui.MINT, Ui.ACCENT, () -> {
+            boolean showing = previewPanel.getVisibility() == View.VISIBLE;
+            if (showing) getSystemService(android.view.inputmethod.InputMethodManager.class)
+                    .hideSoftInputFromWindow(previewPanel.getWindowToken(), 0);
+            previewPanel.setVisibility(showing ? View.GONE : View.VISIBLE);
+            previewToggle.setText(showing ? "显示控件" : "隐藏控件");
+        });
+        previewHost.addView(previewToggle, new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.RIGHT));
+        previewPanel.addView(ui.text(title, 16, Ui.TEXT, true));
+        placePreviewChrome();
+        return previewPanel;
+    }
+    private void placePreviewChrome() {
+        if (previewHost == null) return;
+        int gap = ui.dp(8);
+        FrameLayout.LayoutParams panel = (FrameLayout.LayoutParams) previewPanel.getLayoutParams();
+        int bottom = Math.max(safe.bottom, keyboardBottom) + gap;
+        if (panel.leftMargin != safe.left + gap || panel.rightMargin != safe.right + gap || panel.bottomMargin != bottom) {
+            panel.setMargins(safe.left + gap, 0, safe.right + gap, bottom);
+            previewPanel.setLayoutParams(panel);
+        }
+        previewToggle.setTranslationX(-safe.right - gap);
+        previewToggle.setTranslationY(safe.top + ui.dp(54));
+    }
+    private LinearLayout previewActions(LinearLayout controls, Runnable save) {
+        LinearLayout actions = ui.row();
+        actions.addView(ui.button("取消", Ui.MINT, Ui.TEXT, () -> { if (!previewSaving) closePreview(); }));
+        actions.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
+        actions.addView(ui.button("保存", Ui.BLUE, 0xffffffff, save));
+        controls.addView(actions);
+        return actions;
+    }
+    private void closePreview() {
+        if (previewHost == null) return;
+        getSystemService(android.view.inputmethod.InputMethodManager.class)
+                .hideSoftInputFromWindow(previewHost.getWindowToken(), 0);
+        content.removeView(previewHost);
+        previewHost = null;
+        previewToolbar = null;
+        previewPanel = null;
+        previewToggle = null;
+        appearance.clearPreview();
+        pageHost.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+        handle.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+        if (addButton != null) addButton.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+        tagsPage = previewFromTags;
+        helpPage = previewFromHelp;
+        if (tagsPage || helpPage) render();
+        else {
+            applyAppearance();
+            updateGrid();
+        }
         showDrawer("settings");
+        ScrollView settings = drawerScroll;
+        int previousScroll = previewSettingsScroll;
+        settings.post(() -> settings.scrollTo(0, previousScroll));
+    }
+    private void showPreviewToolbar() {
+        if (previewToolbar == null) {
+            previewToolbar = new FrameLayout(this) {
+                @Override public boolean dispatchTouchEvent(MotionEvent event) { return true; }
+            };
+            previewToolbar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            previewHost.addView(previewToolbar, 0, new FrameLayout.LayoutParams(1, 1));
+        }
+        float zoom = appearance.percent(Appearance.DRAWER) / 100f;
+        Rect bounds = drawerBounds(zoom);
+        FrameLayout.LayoutParams position = new FrameLayout.LayoutParams(bounds.width(), bounds.height());
+        position.leftMargin = bounds.left;
+        position.topMargin = bounds.top;
+        previewToolbar.setLayoutParams(position);
+        previewToolbar.removeAllViews();
+        LinearLayout panel;
+        ui.scale = zoom;
+        try { panel = drawerPanel(""); }
+        finally { ui.scale = 1f; }
+        ScrollView surface = ui.scroll(panel);
+        ui.floatingSurface(surface);
+        previewToolbar.addView(surface, new FrameLayout.LayoutParams(-1, -1));
     }
     private void chooseColor() {
-        LinearLayout body = ui.dialogPanel();
-        AppearancePreview preview = addAppearancePreview(body);
-        EditText code = ui.field(body, "颜色代码（#RRGGBB）", String.format(Locale.ROOT, "#%06X", appearance.background() & 0xffffff),
+        LinearLayout controls = openPreview("界面颜色");
+        EditText code = ui.field(controls, "颜色代码（#RRGGBB）", String.format(Locale.ROOT, "#%06X", appearance.background() & 0xffffff),
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
         code.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
                 String hex = s.toString().trim();
-                if (hex.matches("#?[a-fA-F0-9]{6}")) preview.color(Color.parseColor(hex.startsWith("#") ? hex : "#" + hex));
+                if (!hex.matches("#?[a-fA-F0-9]{6}")) return;
+                appearance.previewColor(Color.parseColor(hex.startsWith("#") ? hex : "#" + hex));
+                applyAppearance();
+                updateGrid();
             }
             @Override public void afterTextChanged(Editable s) {}
         });
         LinearLayout swatches = ui.row();
-        String[] colors = {"#222637", "#172D50", "#283D37", "#482B42", "#4B3930", "#E5E0D7"};
-        for (String hex : colors) {
+        for (String hex : new String[]{"#222637", "#172D50", "#283D37", "#482B42", "#4B3930", "#E5E0D7"}) {
             TextView sample = ui.button("", Color.parseColor(hex), Ui.TEXT, () -> code.setText(hex));
             sample.setContentDescription(hex);
             sample.setPadding(0, 0, 0, 0);
             ui.grow(swatches, sample);
             ui.space(swatches, 5);
         }
-        body.addView(swatches);
-        AlertDialog dialog = ui.alert().setTitle("界面颜色").setView(body).setNegativeButton("取消", null)
-                .setPositiveButton("保存", null).create();
-        dialog.setOnShowListener(d -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+        controls.addView(swatches);
+        previewActions(controls, () -> {
             String value = Ui.value(code);
             if (!value.matches("#?[0-9A-Fa-f]{6}")) { code.setError("请输入 6 位十六进制颜色"); return; }
             appearance.setColor(Color.parseColor(value.startsWith("#") ? value : "#" + value));
-            dialog.dismiss();
-            render();
-        }));
-        dialog.show();
-    }
-    private AppearancePreview addAppearancePreview(LinearLayout body) {
-        List<Bitmap> examples = new ArrayList<>();
-        for (JSONObject item : displayed) {
-            File file = db.file(item);
-            if (file == null) continue;
-            Bitmap image = thumbs.get(file.getName() + ":" + item.optString("mime"));
-            if (image != null) examples.add(image);
-            if (examples.size() == 10) break;
-        }
-        AppearancePreview preview = new AppearancePreview(this, examples);
-        body.addView(preview, new LinearLayout.LayoutParams(-1, ui.dp(128)));
-        ui.space(body, 7);
-        return preview;
+            closePreview();
+        });
+        previewPanel.setFocusableInTouchMode(true);
+        previewPanel.requestFocus();
     }
     private void previewBackground(Uri uri) {
-        AlertDialog loading = ui.alert().setMessage("正在处理背景图…").setCancelable(false).show();
+        AlertDialog loading = ui.alert().setMessage("正在读取背景图…").setCancelable(false).show();
         Data.IO.execute(() -> {
-            File staged = null;
             try {
-                staged = appearance.stageImage(uri);
-                Bitmap image = Data.image(staged, 950);
-                File file = staged;
+                Bitmap source = appearance.readCropSource(uri);
                 runOnUiThread(() -> {
-                    if (isFinishing() || isDestroyed()) { file.delete(); return; }
+                    if (isFinishing() || isDestroyed()) return;
                     loading.dismiss();
-                    LinearLayout panel = ui.dialogPanel();
-                    addAppearancePreview(panel).image(image);
-                    AlertDialog dialog = ui.alert().setTitle("背景图预览").setView(panel).setNegativeButton("取消", null)
-                            .setPositiveButton("应用", (d,n) -> {
-                                try { appearance.installImage(file); applyAppearance(); updateOpenDrawer(); }
-                                catch (IOException error) { ui.toast("无法保存背景图"); }
-                            }).create();
-                    dialog.setOnDismissListener(d -> file.delete());
-                    dialog.show();
+                    editBackground(source);
                 });
-            } catch (IOException error) {
-                if (staged != null) staged.delete();
+            } catch (IOException | RuntimeException error) {
                 runOnUiThread(() -> {
                     if (isFinishing() || isDestroyed()) return;
                     loading.dismiss();
                     ui.toast("无法读取这张背景图");
                 });
             }
+        });
+    }
+    private void editBackground(Bitmap image) {
+        LinearLayout controls = openPreview("裁剪背景图");
+        BackgroundCrop crop = new BackgroundCrop(this, image);
+        previewHost.addView(crop, 0, new FrameLayout.LayoutParams(-1, -1));
+        controls.addView(ui.text("拖动调整位置，双指缩放。屏幕范围即为裁剪范围。", 13, Ui.SUB, false));
+        LinearLayout actions = previewActions(controls, () -> saveBackground(crop));
+        TextView reset = ui.button("复原", Ui.PAPER, Ui.ACCENT, crop::reset);
+        actions.addView(reset, 1);
+        TextView viewHome = ui.button("预览主页", Ui.PAPER, Ui.ACCENT, () -> {});
+        viewHome.setOnClickListener(v -> {
+            if (crop.getVisibility() == View.VISIBLE) {
+                appearance.previewImage(crop.result());
+                crop.setVisibility(View.INVISIBLE);
+                viewHome.setText("继续裁剪");
+                reset.setEnabled(false);
+            } else {
+                appearance.previewImage(null);
+                crop.setVisibility(View.VISIBLE);
+                viewHome.setText("预览主页");
+                reset.setEnabled(true);
+            }
+            applyAppearance();
+        });
+        actions.addView(viewHome, 2);
+    }
+    private void saveBackground(BackgroundCrop crop) {
+        if (previewSaving || crop.getWidth() == 0 || crop.getHeight() == 0) return;
+        Bitmap result = crop.result();
+        previewSaving = true;
+        AlertDialog loading = ui.alert().setMessage("正在保存背景图…").setCancelable(false).show();
+        Data.IO.execute(() -> {
+            boolean saved = false;
+            try { appearance.saveCrop(result); saved = true; }
+            catch (IOException error) { }
+            finally { result.recycle(); }
+            boolean success = saved;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                loading.dismiss();
+                previewSaving = false;
+                if (success) {
+                    appearance.reloadBackground();
+                    closePreview();
+                } else ui.toast("无法保存背景图");
+            });
         });
     }
     private void chooseBackground() {
@@ -1176,7 +1350,7 @@ public final class MainActivity extends Activity {
         toggle.setMinHeight(ui.dp(46));
         toggle.setOnCheckedChangeListener((button, checked) -> db.prefs.edit().putBoolean(enabled, checked).apply());
         panel.addView(toggle);
-        row(panel, label + "的时间窗口", GalleryCapture.seconds(db, side) + " 秒", () -> {
+        row(panel, side.equals("before") ? "分享前抓图时限" : "分享后抓图时限", GalleryCapture.seconds(db, side) + " 秒", () -> {
             LinearLayout form = ui.dialogPanel();
             EditText input = ui.field(form, "秒（1–1800）", Integer.toString(GalleryCapture.seconds(db, side)), InputType.TYPE_CLASS_NUMBER);
             AlertDialog dialog = ui.alert().setTitle(label).setView(form).setNegativeButton("取消", null).setPositiveButton("保存", null).create();
@@ -1191,9 +1365,17 @@ public final class MainActivity extends Activity {
             dialog.show();
         });
     }
-    @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] result) {
-        super.onRequestPermissionsResult(code, permissions, result);
-        if (code == 81) showDrawer("settings");
+    private void checkFirstLaunchPermission() {
+        if (isFinishing() || isDestroyed()) return;
+        long version = ReleaseUpdates.installed(this).getLongVersionCode();
+        if (db.prefs.getLong("gallery_permission_checked_version", -1) == version) return;
+        db.prefs.edit().putLong("gallery_permission_checked_version", version).apply();
+        if (GalleryCapture.allowed(this)) return;
+        if (GalleryCapture.canRequest(this)) GalleryCapture.request(this, 81);
+        else ui.alert().setTitle("允许 Bird 读取照片")
+                .setMessage("分享抓图需要读取相册。手动导入图片和文件可直接用系统选择器。")
+                .setNegativeButton("暂不授权", null)
+                .setPositiveButton("前往系统设置", (d, w) -> startActivity(GalleryCapture.permissionSettings(this))).show();
     }
     void section(LinearLayout panel, String label) {
         TextView title = ui.text(label, 14, Ui.ACCENT, true);

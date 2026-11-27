@@ -21,6 +21,10 @@ final class Appearance {
     private final SharedPreferences prefs;
     private final File image;
     private Bitmap preview;
+    private Bitmap demoImage;
+    private String demoKey;
+    private int demoValue;
+    private Integer demoColor;
     private long loaded = -1;
 
     Appearance(Context context, SharedPreferences prefs) {
@@ -28,10 +32,10 @@ final class Appearance {
         this.prefs = prefs;
         image = new File(context.getFilesDir(), "bird-background.png");
     }
-    int background() { return prefs.getInt(COLOR, Ui.BG); }
+    int background() { return demoColor == null ? prefs.getInt(COLOR, Ui.BG) : demoColor; }
     void setColor(int color) { prefs.edit().putInt(COLOR, color).apply(); }
     int percent(String key) {
-        return prefs.getInt(key, defaultPercent(key));
+        return key.equals(demoKey) ? demoValue : prefs.getInt(key, defaultPercent(key));
     }
     static int defaultPercent(String key) {
         if (OPACITY.equals(key)) return 32;
@@ -39,6 +43,10 @@ final class Appearance {
         if (TOOLBAR_OPACITY.equals(key)) return 84;
         return 100;
     }
+    void previewPercent(String key, int value) { demoKey = key; demoValue = value; }
+    void previewColor(int color) { demoColor = color; }
+    void previewImage(Bitmap bitmap) { demoImage = bitmap; }
+    void clearPreview() { demoKey = null; demoColor = null; demoImage = null; }
     void setPercent(String key, int progress) { prefs.edit().putInt(key, progress).apply(); }
     float position(String key, float fallback) { return Math.max(0, Math.min(1, prefs.getFloat(key, fallback))); }
     void setPosition(String key, float value) { prefs.edit().putFloat(key, Math.max(0, Math.min(1, value))).apply(); }
@@ -49,7 +57,7 @@ final class Appearance {
     }
     boolean hasImage() { return image.isFile(); }
     void bind(ImageView layer) {
-        Bitmap bitmap = backdrop();
+        Bitmap bitmap = demoImage == null ? backdrop() : demoImage;
         layer.setImageBitmap(bitmap);
         layer.setVisibility(bitmap == null ? View.GONE : View.VISIBLE);
         layer.setAlpha(percent(OPACITY) / 100f);
@@ -71,39 +79,32 @@ final class Appearance {
                 .remove(SEARCH_OPACITY).remove(TOOLBAR_OPACITY)
                 .remove(HANDLE_X).remove(HANDLE_Y).remove(PANEL_X).remove(PANEL_Y).apply();
     }
-    File stageImage(Uri uri) throws IOException {
+    Bitmap readCropSource(Uri uri) throws IOException {
         File raw = File.createTempFile("bird-background-source-", ".image", context.getCacheDir());
-        File resized = null;
-        boolean ready = false;
-        Bitmap bitmap = null;
         try {
-            resized = File.createTempFile("bird-background-", ".png", context.getFilesDir());
             try (InputStream input = context.getContentResolver().openInputStream(uri);
                  OutputStream output = new FileOutputStream(raw)) {
                 if (input == null) throw new IOException("无法打开背景图");
                 Data.copy(input, output, 48L * 1024 * 1024, null);
             }
-            bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(raw), (decoder, info, source) -> {
+            return ImageDecoder.decodeBitmap(ImageDecoder.createSource(raw), (decoder, info, source) -> {
                 int width = info.getSize().getWidth(), height = info.getSize().getHeight();
-                float scale = Math.min(1f, 1800f / Math.max(width, height));
+                float scale = Math.min(1f, 2600f / Math.max(width, height));
                 decoder.setTargetSize(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)));
                 decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
             });
-            try (OutputStream output = new FileOutputStream(resized)) {
+        } finally { raw.delete(); }
+    }
+    void saveCrop(Bitmap bitmap) throws IOException {
+        File staged = File.createTempFile("bird-background-", ".png", context.getFilesDir());
+        try {
+            try (OutputStream output = new FileOutputStream(staged)) {
                 if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) throw new IOException("无法保存背景图");
             }
-            ready = true;
-            return resized;
-        } finally {
-            if (bitmap != null) bitmap.recycle();
-            if (!ready && resized != null) resized.delete();
-            raw.delete();
-        }
+            Files.move(staged.toPath(), image.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } finally { staged.delete(); }
     }
-    void installImage(File staged) throws IOException {
-        Files.move(staged.toPath(), image.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-        loaded = -1;
-    }
+    void reloadBackground() { loaded = -1; }
     int tint(int token) {
         int base = background();
         if (base == Ui.BG) return token;
