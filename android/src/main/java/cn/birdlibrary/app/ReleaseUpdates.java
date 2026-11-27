@@ -103,29 +103,36 @@ final class ReleaseUpdates {
     }
 
     private static String latestTag() throws IOException {
-        URL latest = new URL(RELEASES + "latest");
+        URL latest = new URL(fresh(RELEASES + "latest"));
         HttpURLConnection connection = open(latest);
         try {
             int status = connection.getResponseCode();
             if (status == 404) throw new IOException("GitHub 暂无可访问的正式发行版。");
             String location = connection.getHeaderField("Location");
-            String tagPrefix = RELEASES + "tag/";
+            URL tagPrefix = new URL(RELEASES + "tag/");
             if (status >= 300 && status < 400 && location != null) {
-                String target = new URL(latest, location).toString();
-                if (target.startsWith(tagPrefix)) return target.substring(tagPrefix.length());
+                URL target = new URL(latest, location);
+                if ("https".equals(target.getProtocol()) && latest.getHost().equals(target.getHost())
+                        && target.getPath().startsWith(tagPrefix.getPath()))
+                    return target.getPath().substring(tagPrefix.getPath().length());
             }
             throw new IOException("无法从 GitHub 读取正式发行版（HTTP " + status + "）。");
         } finally { connection.disconnect(); }
+    }
+    private static String fresh(String address) {
+        return address + "?bird-check=" + System.currentTimeMillis();
     }
     private static HttpURLConnection open(URL url) throws IOException {
         HttpURLConnection connection = (HttpURLConnection) url.openConnection();
         connection.setConnectTimeout(12000);
         connection.setReadTimeout(15000);
         connection.setInstanceFollowRedirects(false);
+        connection.setUseCaches(false);
         connection.setRequestProperty("User-Agent", "Bird-Android");
         return connection;
     }
     private static HttpURLConnection connectDownload(String address) throws IOException {
+        address = fresh(address);
         for (int redirects = 0; redirects < 5; redirects++) {
             URL url = new URL(address);
             String host = url.getHost();
