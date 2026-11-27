@@ -276,7 +276,19 @@ final class Data extends SQLiteOpenHelper {
     private static int gray(int pixel) { return 3 * Color.red(pixel) + 6 * Color.green(pixel) + Color.blue(pixel); }
     void purge(String library, JSONObject item) {
         remove(library, "item", item.optString("id"));
-        File asset = file(item);
+        removeUnused(file(item));
+    }
+    void replaceAsset(String library, JSONObject item, JSONObject incoming) {
+        File prior = file(item);
+        for (String field : new String[]{"ext","mime","sha256","size","width","height","duration","palette","visualHash"}) {
+            item.remove(field);
+            if (incoming.has(field)) set(item, field, incoming.opt(field));
+        }
+        set(item, "modified", System.currentTimeMillis());
+        save(library, "item", item);
+        removeUnused(prior);
+    }
+    private void removeUnused(File asset) {
         if (asset == null) return;
         for (JSONObject lib : all(DEFAULT, "library")) for (JSONObject entry : all(lib.optString("id"), "item"))
             if (asset.getName().equals(entry.optString("sha256"))) return;

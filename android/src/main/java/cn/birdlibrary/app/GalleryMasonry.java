@@ -12,7 +12,6 @@ final class GalleryMasonry extends ScrollView {
     interface Cells {
         View bind(int position, View recycled, int pictureHeight);
         void open(int position);
-        void select(int position);
     }
     private final Wall wall;
     private final int margin, gap;
@@ -140,7 +139,6 @@ final class GalleryMasonry extends ScrollView {
                     int index = i;
                     view = cells.bind(i, recycle.pollFirst(), rect.height());
                     view.setOnClickListener(v -> cells.open(index));
-                    view.setOnLongClickListener(v -> { cells.select(index); return true; });
                     addViewInLayout(view, -1, new ViewGroup.LayoutParams(rect.width(), rect.height()), true);
                     children.put(i, view);
                 }

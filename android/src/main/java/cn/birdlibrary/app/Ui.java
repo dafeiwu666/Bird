@@ -107,7 +107,11 @@ final class Ui {
         grow(row, name);
         if (!count.isEmpty()) {
             space(row, 4);
-            row.addView(text(count, 12, SUB, true));
+            TextView detail = text(count, 12, SUB, true);
+            detail.setMaxWidth(dp(96));
+            detail.setSingleLine(true);
+            detail.setEllipsize(TextUtils.TruncateAt.END);
+            row.addView(detail);
         }
         if (click != null) {
             row.setOnClickListener(v -> click.run());
@@ -115,6 +119,45 @@ final class Ui {
         }
         if (hold != null) row.setOnLongClickListener(v -> { hold.run(); return true; });
         return row;
+    }
+    void separator(LinearLayout panel) {
+        View line = new View(activity);
+        line.setBackgroundColor(color(LINE));
+        LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(-1, Math.max(1, dp(1)));
+        layout.setMargins(dp(6), dp(4), dp(6), dp(4));
+        panel.addView(line, layout);
+    }
+    void menu(View anchor, String[] labels, java.util.function.IntConsumer choice) {
+        int[] origin = new int[2];
+        anchor.getLocationOnScreen(origin);
+        menu(anchor, origin[0] + anchor.getWidth() / 2f, origin[1] + anchor.getHeight() / 2f, labels, choice);
+    }
+    void menu(View anchor, float x, float y, String[] labels, java.util.function.IntConsumer choice) {
+        if (!anchor.isAttachedToWindow()) return;
+        Rect visible = new Rect();
+        anchor.getWindowVisibleDisplayFrame(visible);
+        int width = Math.min(dp(234), visible.width() - dp(14));
+        if (width <= 0) return;
+        LinearLayout content = column();
+        content.setPadding(dp(5), dp(5), dp(5), dp(5));
+        ScrollView scroll = scroll(content);
+        PopupWindow popup = new PopupWindow(scroll, width, -2, true);
+        popup.setBackgroundDrawable(bg(PAPER, 11, LINE));
+        popup.setElevation(dp(12));
+        popup.setOutsideTouchable(true);
+        for (int i = 0; i < labels.length; i++) {
+            int index = i;
+            content.addView(compact(labels[i], "", false, () -> { popup.dismiss(); choice.accept(index); }, null));
+        }
+        int height = Math.min(visible.height() - dp(14), dp(10 + labels.length * 36));
+        popup.setHeight(height);
+        int left = Math.max(visible.left + dp(7), Math.min((int) x + dp(7), visible.right - width - dp(7)));
+        int top = (int) y + dp(10);
+        if (top + height > visible.bottom - dp(7)) top = (int) y - dp(10) - height;
+        top = Math.max(visible.top + dp(7), Math.min(top, visible.bottom - height - dp(7)));
+        // Popup coordinates are screen-relative, even when the handle is in the drawer's window.
+        popup.setIsLaidOutInScreen(true);
+        popup.showAtLocation(anchor, Gravity.TOP | Gravity.LEFT, left, top);
     }
     EditText field(LinearLayout panel, String name, String initial, int type) {
         panel.addView(text(name, 13, SUB, true));

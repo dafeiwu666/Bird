@@ -55,19 +55,25 @@ final class ChipPicker {
         body.addView(search);
         if (folders) {
             crumb = ui.button("根目录", Ui.MINT, Ui.TEXT, () -> {
-                Entry current = byId.get(parent);
+                Entry current = parent.isEmpty() ? null : byId.get(parent);
                 parent = current == null ? "" : current.parent;
                 search.setText("");
                 refresh(true);
             });
             body.addView(crumb);
         }
-        flow = new Flow(activity, ui.dp(7));
-        scroll = new ScrollView(activity);
+        flow = new Flow(activity, ui.dp(7), folders && single);
+        int maxHeight = ui.dp(Math.min(360, Math.max(100, activity.getResources().getConfiguration().screenHeightDp / 2 - 75)));
+        scroll = new ScrollView(activity) {
+            @Override protected void onMeasure(int width, int height) {
+                int allowed = MeasureSpec.getMode(height) == MeasureSpec.UNSPECIFIED ? maxHeight
+                        : Math.min(maxHeight, MeasureSpec.getSize(height));
+                super.onMeasure(width, MeasureSpec.makeMeasureSpec(allowed, MeasureSpec.AT_MOST));
+            }
+        };
         scroll.setFillViewport(false);
         scroll.addView(flow);
-        int maxHeight = Math.min(360, Math.max(140, activity.getResources().getConfiguration().screenHeightDp / 2 - 75));
-        body.addView(scroll, new LinearLayout.LayoutParams(-1, ui.dp(maxHeight)));
+        body.addView(scroll, new LinearLayout.LayoutParams(-1, -2));
         count = ui.text("", 13, Ui.SUB, false);
         body.addView(count);
         if (addTags) body.addView(ui.button("＋ 新标签", Ui.MINT, Ui.ACCENT, this::createTag));
@@ -101,7 +107,7 @@ final class ChipPicker {
         String needle = Data.fold(Ui.value(search));
         flow.removeAllViews();
         if (crumb != null) {
-            Entry current = byId.get(parent);
+            Entry current = parent.isEmpty() ? null : byId.get(parent);
             crumb.setVisibility(needle.isEmpty() ? View.VISIBLE : View.GONE);
             crumb.setText(current == null ? "根目录" : "‹ " + current.path);
             crumb.setEnabled(current != null);
@@ -122,8 +128,10 @@ final class ChipPicker {
         TextView tag = ui.text(entry.id.isEmpty() ? "素材库根目录" : fullPath ? entry.path : entry.label,
                 14, selected ? Ui.ACCENT : Ui.TEXT, selected);
         tag.setPadding(ui.dp(12), 0, ui.dp(12), 0);
-        tag.setMinHeight(ui.dp(44));
         tag.setMaxWidth(ui.dp(225));
+        tag.setSingleLine(true);
+        tag.setMinHeight(ui.dp(44));
+        tag.setEllipsize(TextUtils.TruncateAt.END);
         tag.setGravity(Gravity.CENTER_VERTICAL);
         tag.setSelected(selected);
         tag.setFocusable(true);
@@ -134,7 +142,8 @@ final class ChipPicker {
             } else if (!chosen.add(entry.id)) chosen.remove(entry.id);
             refresh(false);
         });
-        cell.addView(tag);
+        if (folders && single) cell.addView(tag, new LinearLayout.LayoutParams(0, ui.dp(44), 1));
+        else cell.addView(tag);
         if (folders && branch.contains(entry.id)) {
             TextView more = ui.button("›", Ui.BG, Ui.ACCENT, () -> {
                 parent = entry.id;
@@ -142,22 +151,25 @@ final class ChipPicker {
                 refresh(true);
             });
             more.setContentDescription("打开子文件夹 " + entry.label);
-            cell.addView(more);
+            more.setPadding(0, 0, 0, 0);
+            cell.addView(more, new LinearLayout.LayoutParams(ui.dp(42), ui.dp(44)));
         }
         return cell;
     }
     private static final class Flow extends ViewGroup {
         private final int gap;
+        private final boolean onePerRow;
         private final List<android.graphics.Rect> cells = new ArrayList<>();
-        Flow(Context context, int gap) { super(context); this.gap = gap; }
+        Flow(Context context, int gap, boolean onePerRow) { super(context); this.gap = gap; this.onePerRow = onePerRow; }
         @Override protected void onMeasure(int widthSpec, int heightSpec) {
             int width = MeasureSpec.getSize(widthSpec), x = 0, y = 0, row = 0;
             cells.clear();
             for (int i = 0; i < getChildCount(); i++) {
                 View v = getChildAt(i);
-                v.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.AT_MOST), MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
+                v.measure(MeasureSpec.makeMeasureSpec(width, onePerRow ? MeasureSpec.EXACTLY : MeasureSpec.AT_MOST),
+                        MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
                 int w = v.getMeasuredWidth(), h = v.getMeasuredHeight();
-                if (x > 0 && x + w > width) { x = 0; y += row + gap; row = 0; }
+                if (x > 0 && (onePerRow || x + w > width)) { x = 0; y += row + gap; row = 0; }
                 cells.add(new android.graphics.Rect(x, y, x + w, y + h));
                 x += w + gap;
                 row = Math.max(row, h);

@@ -48,22 +48,31 @@ final class Organizer {
         }
         folderTree(panel, "", children, counts, locked, 0);
         if (catalog.isEmpty()) compactHeading(panel, "文件夹", "新建普通文件夹", () -> folderForm(null, ""));
+        ui.separator(panel);
         compactHeading(panel, "智能文件夹", "新建智能文件夹", () -> rulesDialog(Data.obj("id", Data.id())));
         List<JSONObject> smart = records("smart");
         for (JSONObject item : smart) {
             String id = item.optString("id");
             JSONArray rules = item.optJSONArray("rules");
             long count = assets.stream().filter(asset -> Rules.matches(asset, rules, item.optBoolean("any"))).count();
-            panel.addView(ui.compact(item.optString("name"), Long.toString(count), id.equals(activity.smart),
-                    () -> activity.scope("", "", id), () -> ui.choose("智能文件夹", new String[]{"编辑规则","删除"}, index -> {
+            LinearLayout smartRow = ui.compact(item.optString("name"), Long.toString(count), id.equals(activity.smart),
+                    () -> activity.scope("", "", id), null);
+            PressDrag.bind(smartRow, ui, null, (anchor,x,y) -> ui.menu(anchor,x,y,new String[]{"编辑规则","删除"}, index -> {
                         if (index == 0) rulesDialog(item);
                         else ui.ask("删除智能文件夹", item.optString("name"), "删除", () -> { db.remove(lib(), "smart", id); activity.refresh(); });
-                    })));
+                    }));
+            panel.addView(smartRow);
         }
+        ui.separator(panel);
         compactHeading(panel, "动作", "新建动作", () -> actionForm(null));
-        for (JSONObject action : records("action"))
-            panel.addView(ui.compact(action.optString("name"), "", false, () -> actionForm(action), () ->
-                    ui.ask("删除动作", action.optString("name"), "删除", () -> { db.remove(lib(), "action", action.optString("id")); activity.refresh(); })));
+        for (JSONObject action : records("action")) {
+            LinearLayout actionRow = ui.compact(action.optString("name"), "", false, () -> actionForm(action), null);
+            PressDrag.bind(actionRow, ui, null, (anchor,x,y) -> ui.menu(anchor,x,y,new String[]{"编辑动作","删除动作"}, index -> {
+                if (index == 0) actionForm(action);
+                else ui.ask("删除动作", action.optString("name"), "删除", () -> { db.remove(lib(), "action", action.optString("id")); activity.refresh(); });
+            }));
+            panel.addView(actionRow);
+        }
         ui.space(panel, 6);
     }
     private void compactHeading(LinearLayout panel, String title, String description, Runnable action) {
@@ -80,7 +89,10 @@ final class Organizer {
     private void folderTree(LinearLayout panel, String parent, Map<String,List<JSONObject>> children,
                             Map<String,Integer> counts, Set<String> locked, int depth) {
         if (depth > 64) return;
-        for (JSONObject folder : children.getOrDefault(parent, Collections.emptyList())) {
+        List<JSONObject> siblings = children.get(parent);
+        if (siblings == null) return;
+        Ordering.apply(siblings, Ordering.read(db.prefs, folderOrderKey(parent)), folder -> folder.optString("id"));
+        for (JSONObject folder : siblings) {
             String id = folder.optString("id");
             LinearLayout row = ui.row();
             for (int level = 0; level < Math.min(depth, 6); level++) {
@@ -94,32 +106,63 @@ final class Organizer {
             if (expandable) {
                 TextView disclosure = ui.button(openFolders.contains(id) ? "▾" : "▸", Ui.PAPER, Ui.SUB, () -> {
                     if (!openFolders.add(id)) openFolders.remove(id);
-                    activity.refresh();
+                    activity.updateOpenDrawer();
                 });
                 disclosure.setContentDescription("展开或折叠 " + folder.optString("name"));
                 disclosure.setPadding(0, 0, 0, 0);
                 disclosure.setMinHeight(0);
-                row.addView(disclosure, new LinearLayout.LayoutParams(ui.dp(25), ui.dp(36)));
-            } else ui.space(row, 25);
+                row.addView(disclosure, new LinearLayout.LayoutParams(ui.dp(32), ui.dp(36)));
+            } else ui.space(row, 32);
             LinearLayout select = ui.compact(folder.optString("name"),
                     locked.contains(id) ? "锁定" : Integer.toString(counts.getOrDefault(id, 0)), id.equals(activity.folder),
-                    () -> withFolder(folder, () -> activity.scope(id, "", "")),
-                    () -> withFolder(folder, () -> folderMenu(folder)));
+                    () -> withFolder(folder, () -> { openFolders.add(id); activity.scope(id, "", ""); }), null);
             View icon = new MainActivity.Mark(activity, "folders", ui.color(Ui.SUB));
             LinearLayout.LayoutParams glyph = new LinearLayout.LayoutParams(ui.dp(16), ui.dp(16));
             glyph.setMarginEnd(ui.dp(6));
             select.addView(icon, 0, glyph);
+            PressDrag.bind(select, ui, locked.contains(id) ? null : new PressDrag.Item(PressDrag.FOLDER, id, parent),
+                    (v,x,y) -> withFolder(folder, () -> folderMenu(folder, v, x, y)));
+            if (!locked.contains(id))
+                PressDrag.drop(select, ui, PressDrag.FOLDER, (source,x,y) ->
+                        dropFolder(source.id, id, y < select.getHeight() * .27f ? -1 : y > select.getHeight() * .73f ? 1 : 0));
             ui.grow(row, select);
             panel.addView(row);
             if (expandable && openFolders.contains(id)) folderTree(panel, id, children, counts, locked, depth + 1);
         }
     }
-    void newGrouping() {
-        ui.choose("新建", new String[]{"文件夹","智能文件夹","动作"}, choice -> {
+    void newGrouping(View anchor) {
+        ui.menu(anchor, new String[]{"文件夹","智能文件夹","动作"}, choice -> {
             if (choice == 0) folderForm(null, "");
             else if (choice == 1) rulesDialog(Data.obj("id", Data.id()));
             else actionForm(null);
         });
+    }
+    private String folderOrderKey(String parent) { return "folder_order_" + lib() + "_" + parent; }
+    boolean dropFolder(String source, String target, int position) {
+        if (source.equals(target)) return false;
+        Map<String,JSONObject> folders = folderMap(records("folder"));
+        JSONObject moving = folders.get(source);
+        JSONObject peer = folders.get(target);
+        if (moving == null || (!target.isEmpty() && peer == null)) return false;
+        String nextParent = position == 0 || peer == null ? target : peer.optString("parent");
+        Set<String> locked = lockedIds();
+        if (locked.contains(source) || locked.contains(target)
+                || within(nextParent, source, folders) || !validFolder(moving, moving.optString("name"), nextParent)) return false;
+        if (position != 0) {
+            List<JSONObject> peers = new ArrayList<>();
+            for (JSONObject row : folders.values()) if (nextParent.equals(row.optString("parent"))) peers.add(row);
+            peers.sort(Comparator.comparing(row -> Data.fold(row.optString("name"))));
+            String key = folderOrderKey(nextParent);
+            Ordering.apply(peers, Ordering.read(db.prefs, key), row -> row.optString("id"));
+            List<String> ids = new ArrayList<>();
+            for (JSONObject row : peers) ids.add(row.optString("id"));
+            Ordering.move(db.prefs, key, ids, source, target, position > 0);
+        }
+        Data.set(moving, "parent", nextParent);
+        db.save(lib(), "folder", moving);
+        openFolders.add(nextParent);
+        activity.getWindow().getDecorView().post(activity::refresh);
+        return true;
     }
     String folderPath(String id) {
         if (id.isEmpty()) return "";
@@ -217,9 +260,9 @@ final class Organizer {
                     && Data.fold(name).equals(Data.fold(peer.optString("name")))) { ui.toast("同级已有这个名称"); return false; }
         return true;
     }
-    private void folderMenu(JSONObject folder) {
+    private void folderMenu(JSONObject folder, View anchor, float x, float y) {
         String id = folder.optString("id");
-        ui.choose(folder.optString("name"), new String[]{"编辑名称、说明和自动标签", "新建子文件夹", "移动文件夹",
+        ui.menu(anchor, x, y, new String[]{"编辑名称、说明和自动标签", "新建子文件夹", "移动文件夹",
                 "设置或移除 PIN", "立即锁定", "移除文件夹"}, index -> {
             switch (index) {
                 case 0: folderForm(folder, folder.optString("parent")); break;
@@ -323,42 +366,12 @@ final class Organizer {
         all.addAll(selected);
         replaceFolders(item, new ArrayList<>(all));
     }
-    void tags(LinearLayout panel) {
-        Map<String, Integer> counts = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
-        Set<String> locked = lockedIds();
-        for (JSONObject item : records("item")) if (!item.optBoolean("trashed") && Collections.disjoint(locked, Data.list(item, "folders")))
-            for (String tag : Data.list(item, "tags")) counts.merge(tag, 1, Integer::sum);
-        for (JSONObject tag : records("tag")) counts.putIfAbsent(tag.optString("name"), 0);
-        Set<String> seen = new HashSet<>();
-        for (JSONObject group : records("group")) {
-            String groupName = group.optString("name");
-            panel.addView(ui.compact(groupName, Integer.toString(Data.list(group, "tags").size()), true,
-                    () -> groupForm(group), () -> ui.choose(groupName, new String[]{"编辑标签组","移除标签组"}, index -> {
-                        if (index == 0) groupForm(group);
-                        else ui.ask("移除标签组", groupName, "移除", () -> { db.remove(lib(), "group", group.optString("id")); activity.refresh(); });
-                    })));
-            for (String tag : Data.list(group, "tags")) {
-                seen.add(Data.fold(tag));
-                tagRow(panel, tag, counts.getOrDefault(tag, 0));
-            }
-        }
-        activity.section(panel, "未分组标签");
-        if (counts.isEmpty()) ui.option(panel, "新建标签", "也可在素材详情和批量操作中添加标签", () -> newTag(), null);
-        for (String tag : counts.keySet()) if (!seen.contains(Data.fold(tag))) tagRow(panel, tag, counts.get(tag));
-    }
-    private void tagRow(LinearLayout panel, String tag, int count) {
-        panel.addView(ui.compact("#" + tag, Integer.toString(count), tag.equals(activity.tag),
-                () -> activity.scope("", tag, ""), () -> editTag(tag)));
-    }
-    void newTagMenu() {
-        ui.choose("新建", new String[]{"标签", "标签组"}, index -> { if (index == 0) newTag(); else groupForm(null); });
-    }
     void newTag() { promptName("新建标签", "", name -> save("tag", Data.obj("id", Data.id(), "name", name))); }
-    void editTag(String tag) {
-        ui.choose("#" + tag, new String[]{"重命名或合并","移除标签"}, index -> {
-            if (index == 0) promptName("重命名或合并标签", tag, newTag -> rewriteTag(tag, newTag));
-            else ui.ask("移除标签", "将从素材、标签组和相关规则中移除 #" + tag, "移除", () -> rewriteTag(tag, ""));
-        });
+    void renameTag(String tag) {
+        promptName("重命名或合并标签", tag, name -> rewriteTag(tag, name));
+    }
+    void deleteTag(String tag) {
+        ui.ask("移除标签", "将从素材、标签组和相关规则中移除 #" + tag, "移除", () -> rewriteTag(tag, ""));
     }
     private boolean rewriteArray(JSONObject record, String field, String old, String replacement) {
         Set<String> values = new LinkedHashSet<>();
@@ -492,7 +505,7 @@ final class Organizer {
                     if (record == null) {
                         activity.filters = new JSONArray(rules);
                         activity.anyFilters = all.isChecked();
-                        activity.render();
+                        activity.displayGallery();
                     } else {
                         if (Ui.value(name).isEmpty() || rules.isEmpty()) { ui.toast("请输入名称并添加规则"); return; }
                         Data.set(record, "name", Ui.value(name)); Data.set(record, "any", all.isChecked());
@@ -500,7 +513,7 @@ final class Organizer {
                     }
                 });
         if (record == null) builder.setNeutralButton("清空", (d, n) -> {
-            activity.filters = new JSONArray(); activity.anyFilters = false; activity.render();
+            activity.filters = new JSONArray(); activity.anyFilters = false; activity.displayGallery();
         });
         hold[0] = builder.show();
     }

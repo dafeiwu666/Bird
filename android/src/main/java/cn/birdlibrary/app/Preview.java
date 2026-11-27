@@ -36,6 +36,10 @@ final class Preview {
     private SlideFrame activeSlide;
     private TextView slideCount;
     private boolean moving;
+    private final Map<Integer, SlideFrame> prepared = new HashMap<>();
+    private final Set<Integer> loading = new HashSet<>();
+    private int waiting = -1, direction;
+    private boolean enabled = true;
     private final List<Bitmap> rendered = new ArrayList<>();
     private static final java.util.concurrent.ExecutorService MEDIA = java.util.concurrent.Executors.newFixedThreadPool(2);
     Preview(MainActivity activity, JSONObject item) {
@@ -60,189 +64,314 @@ final class Preview {
     }
     private void releaseSlide() {
         generation++;
-        for (int i = 0; i < slideHost.getChildCount(); i++) {
-            View view = slideHost.getChildAt(i);
-            view.animate().withEndAction(null).cancel();
-            ((SlideFrame) view).dispose();
-        }
-        slideHost.removeAllViews();
+        loading.clear();
+        waiting = -1;
+        enabled = false;
+        for (SlideFrame frame : new HashSet<>(prepared.values())) removeFrame(frame);
+        prepared.clear();
+        if (activeSlide != null) removeFrame(activeSlide);
         activeSlide = null;
     }
-    private boolean step(int direction) {
-        int next = slide + direction;
-        while (next >= 0 && next < slides.size()) {
-            JSONObject asset = db.find(library, "item", slides.get(next));
-            if (asset != null && isImage(asset)) {
-                moving = true;
-                loadSlide(asset, next, direction);
-                return true;
-            }
-            next += direction;
-        }
-        return false;
+    private void removeFrame(SlideFrame frame) {
+        frame.animate().withEndAction(null).cancel();
+        slideHost.removeView(frame);
+        frame.dispose();
+    }
+    private int adjacent(int from, int step) {
+        int index = from + step;
+        return index < 0 || index >= slides.size() ? -1 : index;
+    }
+    private boolean step(int side) {
+        int index = adjacent(slide, side);
+        if (index < 0) return false;
+        moving = true;
+        waiting = index;
+        direction = side;
+        SlideFrame frame = prepared.get(index);
+        if (frame == null) prepare(index);
+        else switchSlide(index, frame, side);
+        return true;
     }
     private void buildViewer() {
         FrameLayout root = new FrameLayout(activity) {
-            private float x, y;
-            private boolean swipe, dragging;
+            private float x, y, rawX, rawY, angle, distance;
+            private boolean swipe, dragging, multi, held;
+            private final Runnable hold = () -> {
+                if (moving || activeSlide == null || !activeSlide.hits(x, y)) return;
+                held = true;
+                performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                options(this, rawX, rawY);
+            };
             @Override public boolean dispatchTouchEvent(MotionEvent event) {
                 int action = event.getActionMasked();
                 if (action == MotionEvent.ACTION_DOWN) {
-                    x = event.getX(); y = event.getY();
-                    swipe = !moving && activeSlide != null && y > ui.dp(56)
-                            && (activeSlide.picture == null || activeSlide.picture.zoom == 1);
-                    dragging = false;
+                    x = event.getX(); y = event.getY(); rawX = event.getRawX(); rawY = event.getRawY();
+                    swipe = !moving && activeSlide != null && y > ui.dp(52)
+                            && (activeSlide.picture == null ? activeSlide.zoom <= 1.015f : activeSlide.picture.zoom <= 1.015f);
+                    dragging = multi = held = false;
+                    if (!moving && y > ui.dp(52) && activeSlide != null && activeSlide.hits(x, y)) postDelayed(hold, 1400);
                 }
                 if (action == MotionEvent.ACTION_POINTER_DOWN) {
-                    if (dragging) { settle(); dragging = false; swipe = false; return true; }
+                    removeCallbacks(hold);
+                    multi = true;
                     swipe = false;
+                    if (dragging) { settle(); dragging = false; }
+                    if (event.getPointerCount() == 2) {
+                        angle = angle(event);
+                        distance = distance(event);
+                    }
                 }
-                float distance = event.getX() - x;
+                if (action == MotionEvent.ACTION_MOVE && multi && event.getPointerCount() == 2 && !moving && activeSlide != null) {
+                    float next = angle(event);
+                    float turn = (next - angle + 540) % 360 - 180;
+                    float nextDistance = distance(event);
+                    activeSlide.rotate(turn, distance <= 0 ? 1 : nextDistance / distance);
+                    angle = next;
+                    distance = nextDistance;
+                }
+                float dx = event.getX() - x, dy = event.getY() - y;
+                if (action == MotionEvent.ACTION_MOVE && Math.hypot(dx, dy) > ui.dp(7)) removeCallbacks(hold);
+                if (held) {
+                    if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) held = false;
+                    return true;
+                }
                 if (action == MotionEvent.ACTION_MOVE && swipe) {
-                    if (!dragging && Math.abs(distance) > ui.dp(8) && Math.abs(distance) > Math.abs(event.getY() - y) * 1.3f) {
-                        MotionEvent cancel = MotionEvent.obtain(event);
-                        cancel.setAction(MotionEvent.ACTION_CANCEL);
-                        super.dispatchTouchEvent(cancel);
-                        cancel.recycle();
+                    if (!dragging && Math.abs(dx) > ui.dp(8) && Math.abs(dx) > Math.abs(dy) * 1.25f) {
+                        cancelTarget(event);
                         dragging = true;
                         activeSlide.animate().cancel();
                     }
                     if (dragging) {
-                        boolean end = (distance > 0 && slide == 0) || (distance < 0 && slide == slides.size() - 1);
-                        activeSlide.setTranslationX(distance * (end ? .25f : .84f));
+                        int side = dx < 0 ? 1 : -1;
+                        boolean ready = prepared.containsKey(adjacent(slide, side));
+                        place(dx * (ready ? 1f : adjacent(slide, side) < 0 ? .25f : .82f));
                         return true;
                     }
                 }
-                if (action == MotionEvent.ACTION_UP && swipe) {
-                    if (Math.abs(distance) > ui.dp(46) && Math.abs(distance) > Math.abs(event.getY() - y) * 1.4f) {
-                        MotionEvent cancel = MotionEvent.obtain(event);
-                        cancel.setAction(MotionEvent.ACTION_CANCEL);
-                        super.dispatchTouchEvent(cancel);
-                        cancel.recycle();
-                        if (!step(distance < 0 ? 1 : -1)) settle();
+                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                    removeCallbacks(hold);
+                    if (dragging) {
+                        if (action != MotionEvent.ACTION_UP || Math.abs(dx) <= ui.dp(44) || !step(dx < 0 ? 1 : -1)) settle();
                         return true;
                     }
-                }
-                if (dragging && (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)) {
-                    solveCancelledDrag();
-                    return true;
+                    if (action == MotionEvent.ACTION_UP && !multi && !moving && y > ui.dp(52)
+                            && Math.hypot(dx,dy) < ui.dp(9) && activeSlide != null && !activeSlide.hits(event.getX(),event.getY())) {
+                        cancelTarget(event);
+                        dialog.dismiss();
+                        return true;
+                    }
                 }
                 return super.dispatchTouchEvent(event);
             }
-            private void solveCancelledDrag() { dragging = false; settle(); }
+            private void cancelTarget(MotionEvent event) {
+                MotionEvent cancel = MotionEvent.obtain(event);
+                cancel.setAction(MotionEvent.ACTION_CANCEL);
+                super.dispatchTouchEvent(cancel);
+                cancel.recycle();
+            }
+            private float angle(MotionEvent e) {
+                return (float) Math.toDegrees(Math.atan2(e.getY(1) - e.getY(0), e.getX(1) - e.getX(0)));
+            }
+            private float distance(MotionEvent e) {
+                return (float) Math.hypot(e.getX(1) - e.getX(0), e.getY(1) - e.getY(0));
+            }
             @Override public boolean onTouchEvent(MotionEvent event) { return true; }
+            @Override protected void onDetachedFromWindow() { removeCallbacks(hold); super.onDetachedFromWindow(); }
         };
         slideHost = new FrameLayout(activity);
         FrameLayout.LayoutParams imageBounds = new FrameLayout.LayoutParams(-1, -1);
-        imageBounds.setMargins(ui.dp(10), ui.dp(56), ui.dp(10), ui.dp(12));
+        imageBounds.setMargins(ui.dp(10), ui.dp(53), ui.dp(10), ui.dp(10));
         root.addView(slideHost, imageBounds);
+        slideHost.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> {
+            if (!moving && r-l != or-ol) place(0);
+        });
 
         LinearLayout top = ui.row();
         top.setPadding(ui.dp(14), ui.dp(4), ui.dp(8), 0);
         slideCount = ui.text("", 14, Ui.TEXT, true);
         ui.grow(top, slideCount);
         viewerButton(top, "ⓘ", "素材信息", () -> { if (!moving) showInfo(); });
-        viewerButton(top, "⋯", "素材操作", () -> { if (!moving) options(); });
         viewerButton(top, "×", "关闭预览", () -> dialog.dismiss());
         root.addView(top, new FrameLayout.LayoutParams(-1, ui.dp(52), Gravity.TOP));
         dialog.setContentView(root);
         updateCounter();
     }
+    private void place(float offset) {
+        int width = slideHost.getWidth();
+        for (Map.Entry<Integer,SlideFrame> entry : prepared.entrySet())
+            entry.getValue().setTranslationX((entry.getKey() - slide) * width + offset);
+        if (activeSlide != null) activeSlide.setTranslationX(offset);
+    }
     private void settle() {
-        if (activeSlide != null) activeSlide.animate().translationX(0).setDuration(245)
-                .setInterpolator(new android.view.animation.OvershootInterpolator(.8f)).start();
+        if (activeSlide == null) return;
+        android.view.animation.DecelerateInterpolator easing = new android.view.animation.DecelerateInterpolator();
+        int width = slideHost.getWidth();
+        for (Map.Entry<Integer,SlideFrame> entry : prepared.entrySet())
+            entry.getValue().animate().translationX((entry.getKey() - slide) * width).setDuration(175).setInterpolator(easing).start();
+        if (!prepared.containsValue(activeSlide)) activeSlide.animate().translationX(0).setDuration(175).setInterpolator(easing).start();
     }
     private void updateCounter() { slideCount.setText((slide + 1) + " / " + slides.size()); }
-    private void renderSlide() { loadSlide(item, slide, 0); }
-    private void loadSlide(JSONObject current, int position, int direction) {
-        int request = ++generation;
+    private void renderSlide() {
+        generation++;
+        loading.clear();
+        for (SlideFrame frame : new HashSet<>(prepared.values())) if (frame != activeSlide) removeFrame(frame);
+        prepared.clear();
         if (activeSlide == null) {
-            activeSlide = new SlideFrame();
+            activeSlide = new SlideFrame(item);
             activeSlide.status("正在加载…");
             slideHost.addView(activeSlide, new FrameLayout.LayoutParams(-1, -1));
         }
-        File file = db.file(current);
-        String mime = current.optString("mime");
+        waiting = slide;
+        direction = 0;
+        prepare(slide);
+    }
+    private void prepare(int index) {
+        if (index < 0 || index >= slides.size() || prepared.containsKey(index) || !loading.add(index)) return;
+        final int epoch = generation;
+        final String assetId = slides.get(index);
         MEDIA.execute(() -> {
+            JSONObject asset = db.find(library, "item", assetId);
             Drawable drawable = null;
             Bitmap bitmap = null;
             try {
-                if ("image/gif".equals(mime) || "image/webp".equals(mime)) {
-                    drawable = ImageDecoder.decodeDrawable(ImageDecoder.createSource(file), (decoder, info, source) -> {
-                        int w = info.getSize().getWidth(), h = info.getSize().getHeight();
-                        float factor = Math.min(1f, 1800f / Math.max(w, h));
-                        decoder.setTargetSize(Math.max(1, Math.round(w * factor)), Math.max(1, Math.round(h * factor)));
-                    });
-                } else bitmap = Data.image(file, 2000);
+                if (asset != null) {
+                    File file = db.file(asset);
+                    String mime = asset.optString("mime");
+                    if ("image/gif".equals(mime) || "image/webp".equals(mime)) {
+                        drawable = ImageDecoder.decodeDrawable(ImageDecoder.createSource(file), (decoder, info, source) -> {
+                            int w = info.getSize().getWidth(), h = info.getSize().getHeight();
+                            float factor = Math.min(1f, 1500f / Math.max(w, h));
+                            decoder.setTargetSize(Math.max(1, Math.round(w * factor)), Math.max(1, Math.round(h * factor)));
+                        });
+                    } else {
+                        bitmap = Data.image(file, 1260);
+                        if (bitmap != null) bitmap.prepareToDraw();
+                    }
+                }
             } catch (Exception ignored) {}
             Bitmap pixels = bitmap;
             Drawable graphic = drawable;
             activity.runOnUiThread(() -> {
-                if (request != generation || !dialog.isShowing()) {
+                if (epoch != generation || !enabled || !dialog.isShowing() || Math.abs(index - slide) > 1) {
+                    if (epoch == generation) loading.remove(index);
                     if (pixels != null) pixels.recycle();
                     return;
                 }
-                SlideFrame next = new SlideFrame();
-                next.bind(current, pixels, graphic);
-                switchSlide(next, position, current, direction);
+                loading.remove(index);
+                if (asset == null) {
+                    if (waiting == index) { waiting = -1; moving = false; settle(); }
+                    return;
+                }
+                SlideFrame frame = new SlideFrame(asset);
+                frame.bind(pixels, graphic);
+                prepared.put(index, frame);
+                float offset = activeSlide.getTranslationX();
+                frame.setTranslationX(offset + (index - slide) * slideHost.getWidth());
+                slideHost.addView(frame, new FrameLayout.LayoutParams(-1,-1));
+                if (waiting == index) switchSlide(index, frame, direction);
             });
         });
     }
-    private void switchSlide(SlideFrame next, int position, JSONObject current, int direction) {
+    private void switchSlide(int position, SlideFrame next, int direction) {
         SlideFrame previous = activeSlide;
+        waiting = -1;
+        for (SlideFrame frame : prepared.values()) frame.animate().cancel();
         previous.animate().cancel();
         activeSlide = next;
+        item = next.asset;
+        id = item.optString("id");
+        int previousIndex = slide;
         slide = position;
-        item = current;
-        id = current.optString("id");
         updateCounter();
-        int width = slideHost.getWidth();
-        if (direction == 0 || width == 0 || !android.animation.ValueAnimator.areAnimatorsEnabled()) {
-            slideHost.removeView(previous);
-            previous.dispose();
-            slideHost.addView(next, new FrameLayout.LayoutParams(-1, -1));
-            moving = false;
+        if (direction == 0 || slideHost.getWidth() == 0 || !android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            finishTransition(previous, previousIndex);
             return;
         }
-        next.setTranslationX(previous.getTranslationX() + direction * width);
-        slideHost.addView(next, new FrameLayout.LayoutParams(-1, -1));
-        android.view.animation.DecelerateInterpolator easing = new android.view.animation.DecelerateInterpolator(1.35f);
-        previous.animate().translationX(-direction * width).setDuration(240).setInterpolator(easing).start();
-        next.animate().translationX(0).setDuration(240).setInterpolator(easing).withEndAction(() -> {
-            slideHost.removeView(previous);
-            previous.dispose();
-            moving = false;
-        }).start();
+        int width = slideHost.getWidth();
+        android.view.animation.DecelerateInterpolator easing = new android.view.animation.DecelerateInterpolator(1.3f);
+        for (Map.Entry<Integer,SlideFrame> entry : prepared.entrySet()) if (entry.getValue() != next)
+            entry.getValue().animate().translationX((entry.getKey()-slide)*width).setDuration(200).setInterpolator(easing).start();
+        next.animate().translationX(0).setDuration(200).setInterpolator(easing).withEndAction(() ->
+                finishTransition(previous, previousIndex)).start();
+        prepare(adjacent(slide, direction));
+    }
+    private void finishTransition(SlideFrame previous, int previousIndex) {
+        if (!enabled) return;
+        if (previous != activeSlide) {
+            previous.pause();
+            if (prepared.get(previousIndex) != previous) removeFrame(previous);
+        }
+        Iterator<Map.Entry<Integer,SlideFrame>> entries = prepared.entrySet().iterator();
+        while (entries.hasNext()) {
+            Map.Entry<Integer,SlideFrame> entry = entries.next();
+            if (Math.abs(entry.getKey() - slide) <= 1) continue;
+            removeFrame(entry.getValue());
+            entries.remove();
+        }
+        place(0);
+        activeSlide.play();
+        moving = false;
+        prepare(adjacent(slide, -1));
+        prepare(adjacent(slide, 1));
     }
     private final class SlideFrame extends FrameLayout {
+        final JSONObject asset;
         Picture picture;
         Bitmap pixels;
         AnimatedImageDrawable animation;
-        SlideFrame() { super(activity); }
+        View media;
+        float zoom = 1, rotation = 0;
+        SlideFrame(JSONObject asset) { super(activity); this.asset = asset; }
         void status(String message) {
             TextView label = ui.text(message, 14, Ui.TEXT, false);
             label.setGravity(Gravity.CENTER);
             addView(label, new FrameLayout.LayoutParams(-1, -1));
         }
-        void bind(JSONObject current, Bitmap bitmap, Drawable graphic) {
+        void bind(Bitmap bitmap, Drawable graphic) {
             if (bitmap != null) {
                 pixels = bitmap;
-                picture = new Picture(activity, bitmap, current.optJSONArray("comments"),
-                        current.optInt("width"), current.optInt("height"), false, true);
-                addView(picture, new FrameLayout.LayoutParams(-1, -1));
+                picture = new Picture(activity, bitmap, asset.optJSONArray("comments"),
+                        asset.optInt("width"), asset.optInt("height"), false, true);
+                media = picture;
             } else if (graphic != null) {
                 ImageView image = new ImageView(activity);
                 image.setScaleType(ImageView.ScaleType.FIT_CENTER);
                 image.setImageDrawable(graphic);
-                addView(image, new FrameLayout.LayoutParams(-1, -1));
-                if (graphic instanceof AnimatedImageDrawable) {
-                    animation = (AnimatedImageDrawable) graphic;
-                    animation.start();
-                }
+                media = image;
+                if (graphic instanceof AnimatedImageDrawable) animation = (AnimatedImageDrawable) graphic;
             } else status("无法预览此图片");
+            if (media != null) addView(media, new FrameLayout.LayoutParams(-1, -1));
         }
+        boolean hits(float x, float y) {
+            if (media == null) return false;
+            if (x < slideHost.getLeft() || x > slideHost.getRight() || y < slideHost.getTop() || y > slideHost.getBottom()) return false;
+            float[] point = {x - slideHost.getLeft() - getTranslationX(), y - slideHost.getTop()};
+            Matrix inverse = new Matrix();
+            if (media.getMatrix().invert(inverse)) inverse.mapPoints(point);
+            if (picture != null) return picture.image.contains(point[0],point[1]);
+            ImageView image = (ImageView) media;
+            Drawable drawable = image.getDrawable();
+            float width = drawable.getIntrinsicWidth(), height = drawable.getIntrinsicHeight();
+            if (width <= 0 || height <= 0) return false;
+            RectF area = new RectF(0,0,width,height);
+            image.getImageMatrix().mapRect(area);
+            return area.contains(point[0],point[1]);
+        }
+        void rotate(float turn, float factor) {
+            if (media == null) return;
+            rotation = (rotation + turn) % 360f;
+            media.setRotation(rotation);
+            if (picture == null) {
+                zoom = Math.max(1, Math.min(7, zoom * factor));
+                media.setScaleX(zoom);
+                media.setScaleY(zoom);
+            }
+        }
+        void play() { if (animation != null) animation.start(); }
+        void pause() { if (animation != null) animation.stop(); }
         void dispose() {
-            if (animation != null) { animation.stop(); animation = null; }
+            pause();
+            animation = null;
             if (pixels != null) { pixels.recycle(); pixels = null; }
         }
     }
@@ -526,9 +655,14 @@ final class Preview {
                     Data.set(item, "rating", (int) stars.getRating()); save();
                 }).show();
     }
-    private void options() {
+    private void options() { options(null, 0, 0); }
+    private void choices(View anchor, float x, float y, String title, String[] labels, java.util.function.IntConsumer choice) {
+        if (anchor == null) ui.choose(title, labels, choice);
+        else ui.menu(anchor, x, y, labels, choice);
+    }
+    private void options(View anchor, float x, float y) {
         if (item.optBoolean("trashed")) {
-            ui.choose("回收站", new String[]{"恢复", "永久删除"}, choice -> {
+            choices(anchor, x, y, "回收站", new String[]{"恢复", "永久删除"}, choice -> {
                 if (choice == 0) { activity.setTrash(Collections.singletonList(item), false); dialog.dismiss(); }
                 else ui.ask("永久删除", item.optString("name"), "删除", () -> {
                     activity.job("正在删除…", () -> { db.purge(library, item); return "已永久删除"; }); dialog.dismiss();
@@ -536,20 +670,24 @@ final class Preview {
             });
             return;
         }
-        List<String> labels = new ArrayList<>(Arrays.asList("运行动作", "移到回收站"));
-        if (db.file(item) != null) labels.addAll(Arrays.asList("用其他应用打开", "保存原件到手机", "替换原件"));
-        if (isImage(item)) labels.addAll(Arrays.asList("框选标注", "裁剪", "顺时针旋转 90°", "水平翻转"));
-        labels.add("分享");
-        ui.choose("素材操作", labels.toArray(new String[0]), index -> {
-            if (index == labels.size() - 1) share();
-            else if (index == 0) { activity.organizer.runAction(Collections.singletonList(item)); dialog.dismiss(); }
-            else if (index == 1) { activity.setTrash(Collections.singletonList(item), true); dialog.dismiss(); }
-            else if (index == 2) openFile();
-            else if (index == 3) activity.exportFile(item);
-            else if (index == 4) { activity.replaceFile(item); dialog.dismiss(); }
-            else if (index == 5 || index == 6) region(db.file(item), true, index == 6);
-            else transformImage(index == 7);
-        });
+        Map<String,Runnable> menu = new LinkedHashMap<>();
+        File file = db.file(item);
+        if (isImage(item)) {
+            menu.put("框选标注", () -> region(file, true, false));
+            menu.put("裁剪", () -> region(file, true, true));
+            menu.put("顺时针旋转 90°", () -> transformImage(true));
+            menu.put("水平翻转", () -> transformImage(false));
+        }
+        menu.put("分享", this::share);
+        menu.put("运行动作", () -> { activity.organizer.runAction(Collections.singletonList(item)); dialog.dismiss(); });
+        if (file != null) {
+            menu.put("用其他应用打开", this::openFile);
+            menu.put("保存原件到手机", () -> activity.exportFile(item));
+            menu.put("替换原件", () -> { activity.replaceFile(item); dialog.dismiss(); });
+        }
+        menu.put("移到回收站", () -> { activity.setTrash(Collections.singletonList(item), true); dialog.dismiss(); });
+        List<String> labels = new ArrayList<>(menu.keySet());
+        choices(anchor, x, y, "素材操作", labels.toArray(new String[0]), index -> menu.get(labels.get(index)).run());
     }
     private void save() {
         activity.saveItems(Collections.singletonList(item));
@@ -612,75 +750,146 @@ final class Preview {
         layout.addView(picture, new LinearLayout.LayoutParams(-1, ui.dp(Math.min(540, activity.getResources().getConfiguration().screenHeightDp * .64f))));
         AlertDialog.Builder builder = ui.alert().setTitle(crop ? "裁剪图片" : selection ? "框选批注" : item.optString("name"))
                 .setView(layout).setNegativeButton("关闭", null).setOnDismissListener(d -> bitmap.recycle());
-        if (selection) builder.setPositiveButton(crop ? "另存为新素材" : "写批注", (d, n) -> {
+        if (selection) builder.setPositiveButton(crop ? "应用裁剪" : "写批注", (d, n) -> {
             RectF rect = picture.selection;
             if (rect.width() < .005f || rect.height() < .005f) { ui.toast("请先拖动画出区域"); return; }
             JSONObject geometry = Data.obj("x", Math.round(rect.left * w), "y", Math.round(rect.top * h),
                     "width", Math.max(1, Math.round(rect.width() * w)), "height", Math.max(1, Math.round(rect.height() * h)));
-            if (crop) createCrop(file, geometry);
+            if (crop) createCrop(geometry);
             else comment(geometry, -1);
         });
         builder.show();
     }
-    private void createCrop(File file, JSONObject area) {
-        activity.job("正在裁剪…", () -> {
-            BitmapRegionDecoder decoder = BitmapRegionDecoder.newInstance(file.getAbsolutePath(), false);
+    private void createCrop(JSONObject area) {
+        editPixels("裁剪", source -> {
+            BitmapRegionDecoder decoder = BitmapRegionDecoder.newInstance(source.getAbsolutePath(), false);
             if (decoder == null) throw new IOException("此文件无法裁剪");
-            Bitmap crop = null;
-            File temp = File.createTempFile("crop-", ".png", activity.getCacheDir());
             try {
                 int x = area.optInt("x"), y = area.optInt("y");
-                Rect rect = new Rect(x, y, Math.min(decoder.getWidth(), x + area.optInt("width")),
+                Rect crop = new Rect(x, y, Math.min(decoder.getWidth(), x + area.optInt("width")),
                         Math.min(decoder.getHeight(), y + area.optInt("height")));
-                if (rect.width() <= 0 || rect.height() <= 0) throw new IOException("裁剪区域超出图片");
-                if ((long) rect.width() * rect.height() > 26000000L) throw new IOException("请缩小裁剪区域");
-                crop = decoder.decodeRegion(rect, new BitmapFactory.Options());
-                if (crop == null) throw new IOException("裁剪失败");
-                saveImageCopy(crop, temp, "裁剪");
-                return "裁剪图已另存";
+                if (crop.width() <= 0 || crop.height() <= 0) throw new IOException("裁剪区域超出图片");
+                if ((long) crop.width() * crop.height() > 26000000L) throw new IOException("请缩小裁剪区域");
+                Bitmap pixels = decoder.decodeRegion(crop, new BitmapFactory.Options());
+                if (pixels == null) throw new IOException("裁剪失败");
+                return new PixelChange(pixels, translation(-crop.left, -crop.top));
             } finally {
-                if (crop != null) crop.recycle();
                 decoder.recycle();
-                temp.delete();
             }
         });
     }
     private void transformImage(boolean rotate) {
-        String operation = rotate ? "旋转" : "翻转";
-        activity.job("正在处理图片…", () -> {
-            File source = db.file(item);
+        editPixels(rotate ? "旋转" : "翻转", source -> {
             BitmapFactory.Options bounds = new BitmapFactory.Options();
             bounds.inJustDecodeBounds = true;
             BitmapFactory.decodeFile(source.getPath(), bounds);
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw new IOException("此格式无法处理");
-            if ((long) bounds.outWidth * bounds.outHeight > 26000000L) throw new IOException("原图尺寸过大");
-            Bitmap original = BitmapFactory.decodeFile(source.getPath());
-            if (original == null) throw new IOException("无法读取原图");
-            Bitmap transformed = null;
-            File temp = File.createTempFile("transform-", ".png", activity.getCacheDir());
+            if ((long) bounds.outWidth * bounds.outHeight > 26000000L) throw new IOException("图片超过当前编辑尺寸上限");
+            Bitmap bitmap = BitmapFactory.decodeFile(source.getPath());
+            if (bitmap == null) throw new IOException("无法读取原图");
+            Bitmap result = null;
             try {
-                Matrix matrix = new Matrix();
-                if (rotate) matrix.setRotate(90); else matrix.setScale(-1, 1);
-                transformed = Bitmap.createBitmap(original, 0, 0, original.getWidth(), original.getHeight(), matrix, true);
-                saveImageCopy(transformed, temp, operation);
-                return "已另存" + operation + "后的图片";
+                Matrix operation = new Matrix();
+                Matrix coordinates = new Matrix();
+                if (rotate) {
+                    operation.setRotate(90);
+                    coordinates.setRotate(90);
+                    coordinates.postTranslate(bitmap.getHeight(), 0);
+                } else {
+                    operation.setScale(-1, 1);
+                    coordinates.setScale(-1, 1);
+                    coordinates.postTranslate(bitmap.getWidth(), 0);
+                }
+                result = Bitmap.createBitmap(bitmap, 0, 0, bitmap.getWidth(), bitmap.getHeight(), operation, true);
+                return new PixelChange(result, coordinates);
             } finally {
-                if (transformed != null && transformed != original) transformed.recycle();
-                original.recycle();
-                temp.delete();
+                if (bitmap != result) bitmap.recycle();
             }
         });
-        dialog.dismiss();
     }
-    private void saveImageCopy(Bitmap bitmap, File temp, String operation) throws Exception {
-        try (OutputStream output = new FileOutputStream(temp)) {
-            if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) throw new IOException("无法编码图片");
-        }
-        JSONObject copy = db.item(item.optString("name") + "（" + operation + "）", "png", "image/png",
-                item.optString("url"), "Bird " + operation, item.optString("annotation"));
-        for (String field : new String[]{"tags","folders","rating"}) if (item.has(field)) Data.set(copy, field, item.opt(field));
-        try (InputStream input = new FileInputStream(temp)) { db.ingest(input, copy, ""); }
-        db.save(library, "item", copy);
+    private static Matrix translation(int dx, int dy) {
+        Matrix matrix = new Matrix();
+        matrix.setTranslate(dx,dy);
+        return matrix;
+    }
+    private static final class PixelChange {
+        final Bitmap bitmap;
+        final Matrix geometry;
+        PixelChange(Bitmap bitmap, Matrix geometry) { this.bitmap = bitmap; this.geometry = geometry; }
+    }
+    private interface PixelEdit { PixelChange edit(File source) throws IOException; }
+    private void editPixels(String title, PixelEdit edit) {
+        String material = id;
+        String version = item.optString("sha256");
+        AlertDialog busy = ui.alert().setMessage("正在" + title + "…").setCancelable(false).show();
+        Data.IO.execute(() -> {
+            String error = null;
+            PixelChange change = null;
+            try {
+                JSONObject current = db.find(library, "item", material);
+                if (current == null || !version.equals(current.optString("sha256"))) throw new IOException("素材已经变化，请重新打开");
+                File file = db.file(current);
+                String mime = current.optString("mime");
+                if ("image/gif".equals(mime) || "image/webp".equals(mime)) {
+                    Drawable check = ImageDecoder.decodeDrawable(ImageDecoder.createSource(file),
+                            (decoder, info, source) -> decoder.setTargetSize(1, 1));
+                    if (check instanceof AnimatedImageDrawable) throw new IOException("动图可预览旋转，原件保持原动画");
+                }
+                change = edit.edit(file);
+                writeEdited(current, change);
+                db.changed();
+            } catch (Exception problem) {
+                error = problem.getMessage() == null ? "无法处理图片" : problem.getMessage();
+            } finally {
+                if (change != null) change.bitmap.recycle();
+            }
+            String feedback = error;
+            activity.runOnUiThread(() -> {
+                if (activity.isFinishing() || activity.isDestroyed()) return;
+                busy.dismiss();
+                if (feedback != null) { ui.toast(feedback); return; }
+                if (dialog.isShowing() && id.equals(material)) {
+                    JSONObject updated = db.find(library, "item", material);
+                    if (updated != null) { item = updated; renderSlide(); }
+                }
+                ui.toast("已" + title + "原素材");
+            });
+        });
+    }
+    private void writeEdited(JSONObject item, PixelChange change) throws Exception {
+        String mime = item.optString("mime");
+        Bitmap.CompressFormat format = Bitmap.CompressFormat.PNG;
+        String ext = "png";
+        if ("image/jpeg".equals(mime)) {
+            format = Bitmap.CompressFormat.JPEG;
+            ext = "jpeg".equals(item.optString("ext")) ? "jpeg" : "jpg";
+        } else if ("image/webp".equals(mime)) {
+            format = Bitmap.CompressFormat.WEBP_LOSSLESS;
+            ext = "webp";
+        } else mime = "image/png";
+        File temporary = File.createTempFile("bird-edited-", "." + ext, activity.getCacheDir());
+        try {
+            try (OutputStream output = new FileOutputStream(temporary)) {
+                if (!change.bitmap.compress(format, 97, output)) throw new IOException("无法编码图片");
+            }
+            JSONObject incoming = Data.obj("ext", ext, "mime", mime);
+            try (InputStream input = new FileInputStream(temporary)) { db.ingest(input, incoming, ""); }
+            List<JSONObject> adjusted = new ArrayList<>();
+            for (JSONObject comment : Data.objects(item.optJSONArray("comments"))) {
+                if (comment.has("x") && comment.has("width")) {
+                    float x = (float) comment.optDouble("x", 0), y = (float) comment.optDouble("y", 0);
+                    RectF rect = new RectF(x, y, x + (float) comment.optDouble("width", 0), y + (float) comment.optDouble("height", 0));
+                    change.geometry.mapRect(rect);
+                    if (!rect.intersect(0, 0, change.bitmap.getWidth(), change.bitmap.getHeight())) continue;
+                    Data.set(comment, "x", Math.round(rect.left)); Data.set(comment, "y", Math.round(rect.top));
+                    Data.set(comment, "width", Math.max(1, Math.round(rect.width())));
+                    Data.set(comment, "height", Math.max(1, Math.round(rect.height())));
+                }
+                adjusted.add(comment);
+            }
+            if (item.has("comments")) Data.set(item, "comments", new JSONArray(adjusted));
+            db.replaceAsset(library, item, incoming);
+        } finally { temporary.delete(); }
     }
     private static Bitmap pdfPage(PdfRenderer pdf, int index, int size) {
         try (PdfRenderer.Page page = pdf.openPage(index)) {
@@ -724,7 +933,7 @@ final class Preview {
             detector = new ScaleGestureDetector(context, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
                 @Override public boolean onScale(ScaleGestureDetector gesture) {
                     zoom = Math.min(7, Math.max(1, zoom * gesture.getScaleFactor()));
-                    if (zoom == 1) { shiftX = 0; shiftY = 0; }
+                    if (zoom <= 1.015f) { zoom = 1; shiftX = 0; shiftY = 0; }
                     invalidate();
                     return true;
                 }

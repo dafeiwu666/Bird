@@ -14,6 +14,7 @@ import java.nio.file.StandardCopyOption;
 
 final class Appearance {
     static final String WALL = "appearance_wall", DRAWER = "appearance_drawer", OPACITY = "appearance_opacity";
+    static final String HANDLE_X = "handle_x", HANDLE_Y = "handle_y", PANEL_X = "panel_x", PANEL_Y = "panel_y";
     private static final String COLOR = "appearance_color";
     private final Context context;
     private final SharedPreferences prefs;
@@ -33,23 +34,35 @@ final class Appearance {
         return prefs.getInt(key, fallback);
     }
     void setPercent(String key, int progress) { prefs.edit().putInt(key, progress).apply(); }
+    float position(String key, float fallback) { return Math.max(0, Math.min(1, prefs.getFloat(key, fallback))); }
+    void setPosition(String key, float value) { prefs.edit().putFloat(key, Math.max(0, Math.min(1, value))).apply(); }
     boolean hasImage() { return image.isFile(); }
     void bind(ImageView layer) {
+        Bitmap bitmap = backdrop();
+        layer.setImageBitmap(bitmap);
+        layer.setVisibility(bitmap == null ? View.GONE : View.VISIBLE);
+        layer.setAlpha(percent(OPACITY) / 100f);
+    }
+    Bitmap backdrop() {
         long stamp = image.lastModified();
         if (loaded != stamp) {
             loaded = stamp;
             preview = stamp == 0 ? null : Data.image(image, 1800);
         }
-        layer.setImageBitmap(preview);
-        layer.setVisibility(preview == null ? View.GONE : View.VISIBLE);
-        layer.setAlpha(percent(OPACITY) / 100f);
+        return preview;
     }
     void removeImage() throws IOException {
         Files.deleteIfExists(image.toPath());
     }
-    void importImage(Uri uri) throws IOException {
+    void reset() throws IOException {
+        removeImage();
+        prefs.edit().remove(COLOR).remove(WALL).remove(DRAWER).remove(OPACITY)
+                .remove(HANDLE_X).remove(HANDLE_Y).remove(PANEL_X).remove(PANEL_Y).apply();
+    }
+    File stageImage(Uri uri) throws IOException {
         File raw = File.createTempFile("bird-background-source-", ".image", context.getCacheDir());
         File resized = null;
+        boolean ready = false;
         Bitmap bitmap = null;
         try {
             resized = File.createTempFile("bird-background-", ".png", context.getFilesDir());
@@ -67,12 +80,17 @@ final class Appearance {
             try (OutputStream output = new FileOutputStream(resized)) {
                 if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) throw new IOException("无法保存背景图");
             }
-            Files.move(resized.toPath(), image.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            ready = true;
+            return resized;
         } finally {
             if (bitmap != null) bitmap.recycle();
-            if (resized != null) resized.delete();
+            if (!ready && resized != null) resized.delete();
             raw.delete();
         }
+    }
+    void installImage(File staged) throws IOException {
+        Files.move(staged.toPath(), image.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        loaded = -1;
     }
     int tint(int token) {
         int base = background();

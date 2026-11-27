@@ -1,0 +1,155 @@
+package cn.birdlibrary.app;
+
+import android.content.ClipData;
+import android.graphics.*;
+import android.graphics.drawable.Drawable;
+import android.view.*;
+
+final class PressDrag implements View.OnTouchListener, View.OnAttachStateChangeListener {
+    static final String IMAGE = "image", FOLDER = "folder", TAG = "tag";
+    static final class Item {
+        final String kind, id, scope;
+        Item(String kind, String id, String scope) { this.kind = kind; this.id = id; this.scope = scope; }
+    }
+    interface Menu { void open(View view, float x, float y); }
+    interface Drop { boolean take(Item item, float x, float y); }
+    private final View view;
+    private final Ui ui;
+    private final Item item;
+    private final Menu menu;
+    private final Drawable normal;
+    private final int slop;
+    private boolean down, lifted, consumed;
+    private float x, y;
+    private final Runnable lift = this::lift;
+    private final Runnable show = this::show;
+
+    private PressDrag(View view, Ui ui, Item item, Menu menu) {
+        this.view = view; this.ui = ui; this.item = item; this.menu = menu;
+        normal = view.getForeground();
+        slop = ViewConfiguration.get(view.getContext()).getScaledTouchSlop();
+        view.addOnAttachStateChangeListener(this);
+        view.setOnTouchListener(this);
+    }
+    static void bind(View view, Ui ui, Item item, Menu menu) {
+        Object prior = view.getTag(R.id.press_drag);
+        if (prior instanceof PressDrag) ((PressDrag) prior).detach();
+        PressDrag press = new PressDrag(view, ui, item, menu);
+        view.setTag(R.id.press_drag, press);
+    }
+    private void detach() {
+        finish();
+        view.removeOnAttachStateChangeListener(this);
+    }
+    private void lift() {
+        if (!down) return;
+        lifted = true;
+        view.setPressed(false);
+        if (view.getParent() != null) view.getParent().requestDisallowInterceptTouchEvent(true);
+        view.setForeground(new Outline(ui));
+        view.animate().scaleX(1.035f).scaleY(1.035f).setDuration(125).start();
+        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+        consumed = true;
+    }
+    private void show() {
+        if (!down || menu == null) return;
+        finish();
+        consumed = true;
+        menu.open(view, x, y);
+    }
+    private void finish() {
+        view.removeCallbacks(lift);
+        view.removeCallbacks(show);
+        if (lifted) {
+            view.animate().scaleX(1).scaleY(1).setDuration(125).start();
+            view.setForeground(normal);
+        }
+        lifted = false;
+        down = false;
+    }
+    @Override public boolean onTouch(View v, MotionEvent event) {
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                x = event.getRawX(); y = event.getRawY(); down = true; consumed = false;
+                v.postDelayed(lift, 430);
+                if (menu != null) v.postDelayed(show, 1780);
+                return false;
+            case MotionEvent.ACTION_MOVE:
+                if (!down) return consumed;
+                if (Math.hypot(event.getRawX() - x, event.getRawY() - y) <= slop) return lifted;
+                if (lifted && item != null) {
+                    float hotX = event.getX(), hotY = event.getY();
+                    View.DragShadowBuilder shadow = new View.DragShadowBuilder(v) {
+                        @Override public void onProvideShadowMetrics(Point size, Point anchor) {
+                            size.set(v.getWidth(), v.getHeight());
+                            anchor.set(Math.max(0, Math.min(size.x - 1, (int) hotX)),
+                                    Math.max(0, Math.min(size.y - 1, (int) hotY)));
+                        }
+                    };
+                    boolean started = v.startDragAndDrop(ClipData.newPlainText("Bird", ""), shadow, item, 0);
+                    if (!started) v.performHapticFeedback(HapticFeedbackConstants.REJECT);
+                }
+                finish();
+                return consumed;
+            case MotionEvent.ACTION_POINTER_DOWN:
+            case MotionEvent.ACTION_CANCEL:
+            case MotionEvent.ACTION_UP:
+                finish();
+                if (consumed) v.setPressed(false);
+                return consumed;
+            default: return false;
+        }
+    }
+    @Override public void onViewAttachedToWindow(View view) {}
+    @Override public void onViewDetachedFromWindow(View view) { finish(); }
+    static void drop(View view, Ui ui, String kind, Drop action) {
+        Drawable normal = view.getForeground();
+        view.setOnDragListener((target, event) -> {
+            if (!(event.getLocalState() instanceof Item)) return false;
+            Item item = (Item) event.getLocalState();
+            if (!kind.equals(item.kind)) return false;
+            switch (event.getAction()) {
+                case DragEvent.ACTION_DRAG_ENTERED: view.setForeground(new Outline(ui)); break;
+                case DragEvent.ACTION_DRAG_LOCATION:
+                    if (FOLDER.equals(kind)) {
+                        float portion = event.getY() / Math.max(1f, view.getHeight());
+                        int zone = portion < .27f ? -1 : portion > .73f ? 1 : 0;
+                        Drawable mark = view.getForeground();
+                        if (!(mark instanceof Outline) || ((Outline) mark).zone != zone) view.setForeground(new Outline(ui, zone));
+                    }
+                    break;
+                case DragEvent.ACTION_DRAG_EXITED:
+                case DragEvent.ACTION_DRAG_ENDED: view.setForeground(normal); break;
+                case DragEvent.ACTION_DROP:
+                    view.setForeground(normal);
+                    return action.take(item, event.getX(), event.getY());
+                default: break;
+            }
+            return true;
+        });
+    }
+    static final class Outline extends Drawable {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final int zone;
+        Outline(Ui ui) { this(ui, 0); }
+        Outline(Ui ui, int zone) {
+            this.zone = zone;
+            paint.setColor(0xff7ea5ff);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(ui.dp(2));
+            paint.setPathEffect(new DashPathEffect(new float[]{ui.dp(5), ui.dp(4)}, 0));
+        }
+        @Override public void draw(Canvas canvas) {
+            RectF box = new RectF(getBounds());
+            box.inset(paint.getStrokeWidth(), paint.getStrokeWidth());
+            if (zone == 0) canvas.drawRoundRect(box, 9, 9, paint);
+            else {
+                float y = zone < 0 ? box.top : box.bottom;
+                canvas.drawLine(box.left, y, box.right, y, paint);
+            }
+        }
+        @Override public void setAlpha(int a) { paint.setAlpha(a); }
+        @Override public void setColorFilter(ColorFilter filter) { paint.setColorFilter(filter); }
+        @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+    }
+}

@@ -25,7 +25,8 @@ public final class MainActivity extends Activity {
             PICK_TREE = 16, EXPORT_CSV = 17, PICK_BACKGROUND = 18;
     private static final int UNFILED = 1, UNTAGGED = 2, TRASH = 6;
     private static final String[] VIEWS = {"全部", "未分类", "未标签", "高评分", "重复文件", "相似图片", "回收站"};
-    private static final String[] ORDERS = {"↓ 添加时间", "↑ 添加时间", "名称", "评分", "文件大小", "最近编辑", "随机"};
+    private static final int MANUAL_ORDER = 7;
+    private static final String[] ORDERS = {"↓ 添加时间", "↑ 添加时间", "名称", "评分", "文件大小", "最近编辑", "随机", "手动排序"};
     Data db;
     Ui ui;
     Appearance appearance;
@@ -39,11 +40,17 @@ public final class MainActivity extends Activity {
     private FrameLayout content;
     private ImageView backgroundLayer;
     private LinearLayout selectionBar;
+    private EditText searchInput;
+    private TextView searchScope, searchCount;
+    private boolean updatingSearch;
+    private final Handler inputHandler = new Handler(Looper.getMainLooper());
+    private final Runnable searchRefresh = () -> { updateGrid(); if (this.masonry != null) this.masonry.scrollTo(0, 0); };
+    private FrameLayout handle;
     private Dialog drawer;
     private ScrollView drawerScroll;
     private String drawerSection = "";
     private boolean shuffle;
-    private boolean tagsPage, returnToTags;
+    private boolean tagsPage, returnToTags, helpPage;
     String tagManagerGroup = "";
     private TagManager tagManager;
     private GalleryMasonry masonry;
@@ -76,7 +83,7 @@ public final class MainActivity extends Activity {
         getWindow().getDecorView().setSystemUiVisibility(0);
         library = db.active();
         organizer = new Organizer(this);
-        order = db.prefs.getInt("order", 0);
+        order = Math.max(0, Math.min(ORDERS.length - 1, db.prefs.getInt("order", 0)));
         if (state != null) {
             view = state.getInt("view");
             folder = state.getString("folder", "");
@@ -84,6 +91,7 @@ public final class MainActivity extends Activity {
             smart = state.getString("smart", "");
             query = state.getString("query", "");
             tagsPage = state.getBoolean("tagsPage");
+            helpPage = state.getBoolean("helpPage");
             returnToTags = state.getBoolean("returnToTags");
             tagManagerGroup = state.getString("tagManagerGroup", "");
             pendingFile = state.getString("pendingFile");
@@ -92,6 +100,7 @@ public final class MainActivity extends Activity {
         }
         shuffle = db.prefs.getBoolean("shuffle_mode", false);
         render();
+        root.post(() -> HelpPage.firstOpen(this));
     }
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
@@ -101,6 +110,7 @@ public final class MainActivity extends Activity {
         state.putString("smart", smart);
         state.putString("query", query);
         state.putBoolean("tagsPage", tagsPage);
+        state.putBoolean("helpPage", helpPage);
         state.putBoolean("returnToTags", returnToTags);
         state.putString("tagManagerGroup", tagManagerGroup);
         state.putString("pendingFile", pendingFile);
@@ -117,15 +127,16 @@ public final class MainActivity extends Activity {
         if (registered) { unregisterReceiver(receiver); registered = false; }
         super.onPause();
     }
-    @Override protected void onDestroy() { previews.shutdownNow(); super.onDestroy(); }
+    @Override protected void onDestroy() { inputHandler.removeCallbacksAndMessages(null); previews.shutdownNow(); super.onDestroy(); }
 
     void render() {
-        closeDrawer();
         tagManager = null;
         masonry = null;
         gridFrame = null;
         empty = null;
+        searchInput = null;
         root = ui.column();
+        root.setFocusableInTouchMode(true);
         setContentView(root);
         content = new FrameLayout(this);
         ui.grow(root, content);
@@ -134,36 +145,84 @@ public final class MainActivity extends Activity {
         backgroundLayer.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         content.addView(backgroundLayer, new FrameLayout.LayoutParams(-1, -1));
         applyAppearance();
-        if (tagsPage) { showTagManager(); return; }
-        assets();
+        if (tagsPage) showTagManager();
+        else if (helpPage) HelpPage.show(this, content, () -> { helpPage = false; render(); });
+        else assets();
+        mountHandle();
+        root.requestFocus();
+        updateOpenDrawer();
+    }
+    private void mountHandle() {
         FrameLayout toggle = new FrameLayout(this);
+        handle = toggle;
         toggle.setBackground(ui.bg(Ui.MINT, 22, Ui.LINE));
         toggle.setContentDescription("打开工具栏");
         toggle.setFocusable(true);
-        toggle.setOnClickListener(v -> showDrawer(""));
-        FrameLayout.LayoutParams icon = new FrameLayout.LayoutParams(ui.dp(24), ui.dp(24), Gravity.CENTER);
+        toggle.setOnClickListener(v -> { if (drawer != null && drawer.isShowing()) closeDrawer(); else showDrawer(""); });
+        FrameLayout.LayoutParams icon = new FrameLayout.LayoutParams(ui.dp(21), ui.dp(21), Gravity.CENTER);
         toggle.addView(new Mark(this, "sliders", ui.color(Ui.ACCENT)), icon);
-        FrameLayout.LayoutParams position = new FrameLayout.LayoutParams(ui.dp(44), ui.dp(44), Gravity.TOP | Gravity.START);
-        position.setMargins(ui.dp(10), ui.dp(10), 0, 0);
+        FrameLayout.LayoutParams position = new FrameLayout.LayoutParams(ui.dp(36), ui.dp(36), Gravity.TOP | Gravity.LEFT);
+        position.setMargins(ui.dp(6), ui.dp(5), 0, 0);
         content.addView(toggle, position);
+        content.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> placeHandle());
+        toggle.setOnTouchListener(new View.OnTouchListener() {
+            private float x, y, left, top;
+            private boolean dragging;
+            @Override public boolean onTouch(View v, MotionEvent event) {
+                switch (event.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        x = event.getRawX(); y = event.getRawY(); left = toggle.getX(); top = toggle.getY(); dragging = false;
+                        return true;
+                    case MotionEvent.ACTION_MOVE:
+                        float dx = event.getRawX() - x, dy = event.getRawY() - y;
+                        if (Math.hypot(dx, dy) > ViewConfiguration.get(MainActivity.this).getScaledTouchSlop()) dragging = true;
+                        if (dragging) {
+                            toggle.setX(clamp(left + dx, ui.dp(6), content.getWidth() - toggle.getWidth() - ui.dp(6)));
+                            toggle.setY(clamp(top + dy, ui.dp(5), content.getHeight() - toggle.getHeight() - ui.dp(5)));
+                        }
+                        return true;
+                    case MotionEvent.ACTION_UP:
+                        if (dragging) {
+                            appearance.setPosition(Appearance.HANDLE_X, (toggle.getX() - ui.dp(6)) / Math.max(1, handleTravel(true)));
+                            appearance.setPosition(Appearance.HANDLE_Y, (toggle.getY() - ui.dp(5)) / Math.max(1, handleTravel(false)));
+                        } else toggle.performClick();
+                        return true;
+                    case MotionEvent.ACTION_CANCEL: placeHandle(); return true;
+                    default: return true;
+                }
+            }
+        });
     }
+    private int handleTravel(boolean horizontal) {
+        return Math.max(0, horizontal ? content.getWidth() - ui.dp(48) : content.getHeight() - ui.dp(46));
+    }
+    private void placeHandle() {
+        if (handle == null) return;
+        handle.setX(ui.dp(6) + handleTravel(true) * appearance.position(Appearance.HANDLE_X, 0));
+        handle.setY(ui.dp(5) + handleTravel(false) * appearance.position(Appearance.HANDLE_Y, 0));
+    }
+    private static float clamp(float value, float min, float max) { return Math.max(min, Math.min(max, value)); }
     private void applyAppearance() {
         root.setBackgroundColor(appearance.background());
         appearance.bind(backgroundLayer);
         getWindow().setStatusBarColor(ui.color(Ui.BG));
         getWindow().setNavigationBarColor(ui.color(Ui.BG));
+        if (handle != null) handle.setBackground(ui.bg(Ui.MINT, 22, Ui.LINE));
     }
     private void showTagManager() {
         LinearLayout page = ui.column();
         page.setPadding(ui.dp(6), ui.dp(6), ui.dp(6), ui.dp(7));
         content.addView(page, new FrameLayout.LayoutParams(-1, -1));
         LinearLayout bar = ui.row();
+        bar.setPadding(ui.dp(43), 0, 0, 0);
         bar.setBackground(ui.bg(Ui.PAPER, 12, 0));
         TextView back = ui.button("‹", Ui.PAPER, Ui.ACCENT, () -> { tagsPage = false; render(); });
         back.setContentDescription("返回素材库");
         bar.addView(back);
         ui.grow(bar, ui.text("标签管理", 17, Ui.TEXT, true));
-        TextView add = ui.button("＋", Ui.PAPER, Ui.ACCENT, organizer::newTag);
+        TextView add = ui.button("＋", Ui.PAPER, Ui.ACCENT, () -> {});
+        add.setOnClickListener(v -> ui.menu(v, new String[]{"新建标签","新建标签组"},
+                choice -> { if (choice == 0) organizer.newTag(); else organizer.groupForm(null); }));
         add.setContentDescription("新建标签");
         bar.addView(add);
         page.addView(bar);
@@ -201,41 +260,74 @@ public final class MainActivity extends Activity {
         if (opening) drawer.show();
         Window window = drawer.getWindow();
         int width = getResources().getConfiguration().screenWidthDp;
-        window.setGravity(Gravity.START | Gravity.TOP);
-        window.setLayout(ui.dp(Math.min(324 * zoom, width - 28)), -1);
-        window.setDimAmount(.56f);
+        window.setGravity(Gravity.LEFT | Gravity.TOP);
+        int pixels = ui.dp(Math.min(264 * zoom, width - 43));
+        int height = content.getHeight() == 0 ? -1 : Math.round(content.getHeight() * .92f);
+        window.setLayout(pixels, height);
+        WindowManager.LayoutParams attrs = window.getAttributes();
+        float nearEdge = appearance.position(Appearance.HANDLE_X, 0) < .52f ? 0 : 1;
+        attrs.x = Math.round(Math.max(0, content.getWidth() - pixels) * appearance.position(Appearance.PANEL_X, nearEdge));
+        attrs.y = Math.round(Math.max(0, content.getHeight() - Math.max(0, height)) * appearance.position(Appearance.PANEL_Y, 0));
+        window.setAttributes(attrs);
+        window.setDimAmount(.22f);
         window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
     }
     private LinearLayout drawerPanel(String screen) {
         LinearLayout panel = ui.column();
-        panel.setPadding(ui.dp(14), ui.dp(13), ui.dp(14), ui.dp(14));
+        panel.setPadding(ui.dp(8), ui.dp(7), ui.dp(8), ui.dp(10));
         panel.setBackgroundColor(ui.color(Ui.PAPER));
         LinearLayout top = ui.row();
-        ui.grow(top, ui.text(screen.equals("settings") ? "设置与互导" : "素材库", 18, Ui.TEXT, true));
+        TextView title = ui.text(screen.equals("settings") ? "设置与互导" : "素材库", 16, Ui.TEXT, true);
+        ui.grow(top, title);
+        dragDrawer(title);
         top.addView(ui.button(screen.equals("settings") ? "返回" : "关闭", Ui.MINT, Ui.ACCENT,
                 () -> { if (screen.equals("settings")) showDrawer(""); else closeDrawer(); }));
         panel.addView(top);
-        ui.space(panel, 10);
+        ui.separator(panel);
         if (screen.equals("settings")) settings(panel);
         else drawerControls(panel);
         return panel;
     }
+    private void dragDrawer(View title) {
+        title.setContentDescription(title instanceof TextView ? ((TextView) title).getText() + "，拖动面板" : "拖动面板");
+        title.setOnTouchListener(new View.OnTouchListener() {
+            float x, y;
+            int initialX, initialY;
+            @Override public boolean onTouch(View v, MotionEvent event) {
+                if (drawer == null || drawer.getWindow() == null) return false;
+                Window window = drawer.getWindow();
+                WindowManager.LayoutParams attrs = window.getAttributes();
+                int maxX = Math.max(0, content.getWidth() - attrs.width), maxY = Math.max(0, content.getHeight() - attrs.height);
+                if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                    x = event.getRawX(); y = event.getRawY(); initialX = attrs.x; initialY = attrs.y;
+                    v.getParent().requestDisallowInterceptTouchEvent(true); return true;
+                }
+                if (event.getActionMasked() == MotionEvent.ACTION_MOVE) {
+                    attrs.x = (int) clamp(initialX + event.getRawX() - x, 0, maxX);
+                    attrs.y = (int) clamp(initialY + event.getRawY() - y, 0, maxY);
+                    window.setAttributes(attrs); return true;
+                }
+                if (event.getActionMasked() == MotionEvent.ACTION_UP) {
+                    appearance.setPosition(Appearance.PANEL_X, attrs.x / (float) Math.max(1, maxX));
+                    appearance.setPosition(Appearance.PANEL_Y, attrs.y / (float) Math.max(1, maxY));
+                }
+                return true;
+            }
+        });
+    }
     private void drawerControls(LinearLayout panel) {
-        LinearLayout layout = ui.row();
-        ui.grow(layout, ui.text("布局方式", 14, Ui.TEXT, true));
         boolean responsive = db.prefs.getBoolean("responsive_layout", false);
-        for (int i = 0; i < 2; i++) {
-            boolean useRows = i == 1;
-            layout.addView(ui.button(useRows ? "自适应" : "瀑布流", useRows == responsive ? Ui.BLUE : Ui.MINT, Ui.TEXT,
-                    () -> { db.prefs.edit().putBoolean("responsive_layout", useRows).apply(); updateGrid(); showDrawer(drawerSection); }));
-        }
-        panel.addView(layout);
-        ui.space(panel, 8);
-        ui.option(panel, "排序方式", ORDERS[Math.min(order, ORDERS.length-1)], () -> ui.choose("排序方式", ORDERS, choice -> {
-            order = choice; db.prefs.edit().putInt("order", order).apply(); updateGrid(); showDrawer(drawerSection);
-        }), null);
-        Set<String> locked = organizer.lockedIds();
-        Set<String> known = folderIds();
+        menuRow(panel, "布局方式", responsive ? "自适应" : "瀑布流", new String[]{"瀑布流", "自适应"}, choice -> {
+            db.prefs.edit().putBoolean("responsive_layout", choice == 1).apply();
+            displayGallery();
+        });
+        menuRow(panel, "排序方式", ORDERS[order], ORDERS, choice -> {
+            order = choice;
+            db.prefs.edit().putInt("order", order).apply();
+            displayGallery();
+        });
+        ui.separator(panel);
+        Set<String> locked = organizer.lockedIds(), known = folderIds();
         int[] counts = new int[VIEWS.length];
         for (JSONObject item : db.all(library, "item")) {
             if (!Collections.disjoint(locked, Data.list(item, "folders"))) continue;
@@ -247,41 +339,57 @@ public final class MainActivity extends Activity {
             }
         }
         for (int target : new int[]{0, UNFILED, UNTAGGED}) drawerView(panel, target, counts[target]);
-        panel.addView(ui.compact("标签管理", Integer.toString(organizer.tagEntries(Collections.emptyList()).size()), false,
-                () -> { tagsPage = true; returnToTags = false; tagManagerGroup = ""; render(); }, null));
+        panel.addView(ui.compact("标签管理", Integer.toString(organizer.tagEntries(Collections.emptyList()).size()), tagsPage,
+                () -> { if (!tagsPage) tagManagerGroup = ""; tagsPage = true; helpPage = false; returnToTags = false;
+                    render(); }, null));
         drawerView(panel, TRASH, counts[TRASH]);
-        ui.space(panel, 7);
+        ui.separator(panel);
         Switch random = new Switch(this);
         random.setText("随机模式");
         random.setTextColor(ui.color(Ui.TEXT));
         random.setTextSize(14 * ui.scale);
-        random.setPadding(ui.dp(12), 0, ui.dp(12), 0);
-        random.setMinHeight(ui.dp(48));
+        random.setPadding(ui.dp(7), 0, ui.dp(5), 0);
+        random.setMinHeight(ui.dp(36));
         random.setChecked(shuffle);
         random.setOnCheckedChangeListener((button, checked) -> {
             shuffle = checked;
             if (checked) randomSeed = new Random().nextInt();
             db.prefs.edit().putBoolean("shuffle_mode", checked).apply();
             selected.clear();
-            updateGrid();
-            if (masonry != null) masonry.scrollTo(0, 0);
-            showDrawer("");
+            displayGallery();
         });
         panel.addView(random);
-        ui.space(panel, 8);
         if (shuffle) {
-            ui.option(panel, "随机筛选", "标签组、标签与文件夹", () -> new RandomScope(this).show(), null);
-            ui.option(panel, "重新随机", "", () -> { randomSeed = new Random().nextInt(); updateGrid(); masonry.scrollTo(0, 0); closeDrawer(); }, null);
+            row(panel, "随机筛选", "", () -> new RandomScope(this).show());
+            row(panel, "重新随机", "", this::randomFiltersChanged);
         }
-        expand(panel, "标签", "tags", organizer::newTagMenu);
-        if (drawerSection.equals("tags")) organizer.tags(panel);
-        expand(panel, "文件夹", "folders", organizer::newGrouping);
+        ui.separator(panel);
+        LinearLayout foldersRow = ui.row();
+        LinearLayout disclosure = ui.compact(drawerSection.equals("folders") ? "▾  文件夹" : "›  文件夹", "", false,
+                () -> showDrawer(drawerSection.equals("folders") ? "" : "folders"), null);
+        PressDrag.drop(disclosure, ui, PressDrag.FOLDER, (item,x,y) -> organizer.dropFolder(item.id, "", 0));
+        ui.grow(foldersRow, disclosure);
+        TextView add = ui.button("＋", Ui.PAPER, Ui.ACCENT, () -> {});
+        add.setMinHeight(0); add.setPadding(0, 0, 0, 0);
+        add.setContentDescription("新建文件夹");
+        add.setOnClickListener(v -> organizer.newGrouping(v));
+        foldersRow.addView(add, new LinearLayout.LayoutParams(ui.dp(38), ui.dp(36)));
+        panel.addView(foldersRow);
         if (drawerSection.equals("folders")) organizer.folders(panel);
-        ui.option(panel, "搜索", query, this::searchDialog, null);
-        ui.option(panel, "筛选规则", "", () -> organizer.rulesDialog(null), null);
-        ui.option(panel, "素材范围", VIEWS[view], () -> ui.choose("素材范围", VIEWS, this::showView), null);
-        ui.option(panel, "手动导入与互导", "", () -> { closeDrawer(); addOptions(); }, null);
-        ui.option(panel, "设置", "", () -> showDrawer("settings"), null);
+        ui.separator(panel);
+        row(panel, "筛选规则", "", () -> organizer.rulesDialog(null));
+        menuRow(panel, "素材范围", VIEWS[view], VIEWS, this::showView);
+        row(panel, "手动导入与互导", "", this::addOptions);
+        row(panel, "使用说明", "", () -> { helpPage = true; tagsPage = false; returnToTags = false; render(); });
+        row(panel, "设置", "", () -> showDrawer("settings"));
+    }
+    private void row(LinearLayout panel, String title, String value, Runnable action) {
+        panel.addView(ui.compact(title, value, false, action, null));
+    }
+    private void menuRow(LinearLayout panel, String title, String value, String[] labels, java.util.function.IntConsumer action) {
+        LinearLayout row = ui.compact(title, value, false, null, null);
+        row.setOnClickListener(v -> ui.menu(v, labels, action));
+        panel.addView(row);
     }
     private Set<String> folderIds() {
         Set<String> known = new HashSet<>();
@@ -302,32 +410,10 @@ public final class MainActivity extends Activity {
         shuffle = false;
         db.prefs.edit().putBoolean("shuffle_mode", false).apply();
         resetScope();
-        tagsPage = false;
         returnToTags = false;
         selected.clear();
         view = target;
-        render();
-    }
-    private void expand(LinearLayout panel, String label, String key, Runnable add) {
-        LinearLayout line = ui.row();
-        line.setBackground(ui.bg(Ui.BG, 13, Ui.LINE));
-        TextView disclosure = ui.button((drawerSection.equals(key) ? "▾  " : "›  ") + label, Ui.BG, Ui.TEXT,
-                () -> showDrawer(drawerSection.equals(key) ? "" : key));
-        disclosure.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        ui.grow(line, disclosure);
-        TextView plus = ui.button("＋", Ui.MINT, Ui.ACCENT, add);
-        plus.setContentDescription("新建" + label);
-        LinearLayout.LayoutParams addButton = new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48));
-        addButton.setMarginStart(ui.dp(6));
-        line.addView(plus, addButton);
-        panel.addView(line);
-        ui.space(panel, 8);
-    }
-    private void searchDialog() {
-        LinearLayout form = ui.dialogPanel();
-        EditText input = ui.field(form, "搜索素材、标签或网址", query, InputType.TYPE_CLASS_TEXT);
-        ui.alert().setTitle("搜索").setView(form).setNegativeButton("取消", null)
-                .setPositiveButton("应用", (d,n) -> { query = Ui.value(input); closeDrawer(); updateGrid(); }).show();
+        displayGallery();
     }
     void resetScope() {
         folder = ""; tag = ""; smart = ""; query = ""; view = 0; filters = new JSONArray(); anyFilters = false;
@@ -336,22 +422,38 @@ public final class MainActivity extends Activity {
         shuffle = false;
         db.prefs.edit().putBoolean("shuffle_mode", false).apply();
         resetScope();
-        tagsPage = false;
         returnToTags = false;
         this.folder = folder; this.tag = tag; this.smart = smart;
         selected.clear();
-        render();
+        displayGallery();
+    }
+    void displayGallery() {
+        boolean switchPage = tagsPage || helpPage;
+        tagsPage = false;
+        helpPage = false;
+        if (switchPage || masonry == null) render();
+        else {
+            syncSearch();
+            updateGrid();
+            masonry.scrollTo(0, 0);
+        }
+        updateOpenDrawer();
+    }
+    void updateOpenDrawer() {
+        if (drawer != null && drawer.isShowing()) content.post(() -> {
+            if (drawer != null && drawer.isShowing()) showDrawer(drawerSection);
+        });
     }
     void refresh() {
         if (isFinishing() || isDestroyed() || ui == null) return;
         if (backgroundLayer != null) applyAppearance();
-        if (masonry != null) updateGrid();
+        if (masonry != null) { syncSearch(); updateGrid(); }
         if (tagManager != null) tagManager.refresh();
         if (drawer != null && drawer.isShowing()) showDrawer(drawerSection);
     }
     @Override public void onBackPressed() {
         if (!selected.isEmpty()) { selected.clear(); updateGrid(); }
-        else if (tagsPage) { tagsPage = false; render(); }
+        else if (tagsPage || helpPage) { tagsPage = false; helpPage = false; render(); }
         else if (returnToTags) { resetScope(); returnToTags = false; tagsPage = true; render(); }
         else if (shuffle) { shuffle = false; db.prefs.edit().putBoolean("shuffle_mode", false).apply(); updateGrid(); }
         else if (!folder.isEmpty() || !tag.isEmpty() || !smart.isEmpty() || view != 0 || !query.isEmpty()) {
@@ -361,29 +463,135 @@ public final class MainActivity extends Activity {
     private void assets() {
         LinearLayout column = ui.column();
         content.addView(column, new FrameLayout.LayoutParams(-1, -1));
+        addSearch(column);
         selectionBar = ui.row();
-        selectionBar.setPadding(ui.dp(61), 0, ui.dp(10), 0);
+        selectionBar.setPadding(ui.dp(10), 0, ui.dp(10), 0);
         column.addView(selectionBar);
         gridFrame = new FrameLayout(this);
         ui.grow(column, gridFrame);
         masonry = new GalleryMasonry(this, ui, new GalleryMasonry.Cells() {
             @Override public View bind(int position, View recycled, int pictureHeight) {
                 Card card = recycled instanceof Card ? (Card) recycled : new Card();
-                card.bind(displayed.get(position));
+                JSONObject item = displayed.get(position);
+                card.bind(item);
+                String id = item.optString("id");
+                PressDrag.bind(card, ui, view == TRASH ? null : new PressDrag.Item(PressDrag.IMAGE, id, folder),
+                        (anchor, x, y) -> itemMenu(item, anchor, x, y));
+                PressDrag.drop(card, ui, PressDrag.IMAGE,
+                        (source, x, y) -> moveImage(source.id, id, y > card.getHeight() * .5f));
                 card.picture.getLayoutParams().height = Math.max(1, pictureHeight);
                 return card;
             }
             @Override public void open(int position) { openItem(position); }
-            @Override public void select(int position) { if (position < displayed.size()) toggle(displayed.get(position).optString("id")); }
         });
         gridFrame.addView(masonry, new FrameLayout.LayoutParams(-1, -1));
         updateGrid();
     }
     private int columns() {
         float target = 153f * appearance.percent(Appearance.WALL) / 100f;
-        return Math.max(1, Math.min(10, (int) (getResources().getConfiguration().screenWidthDp / target)));
+        return Math.max(1, Math.min(14, (int) (getResources().getConfiguration().screenWidthDp / target)));
     }
-    void randomFiltersChanged() { randomSeed = new Random().nextInt(); updateGrid(); masonry.scrollTo(0, 0); }
+    private void addSearch(LinearLayout column) {
+        LinearLayout bar = ui.row();
+        bar.setPadding(ui.dp(7), 0, ui.dp(8), 0);
+        bar.setBackground(ui.bg(Ui.PAPER, 12, Ui.LINE));
+        LinearLayout.LayoutParams bounds = new LinearLayout.LayoutParams(-1, ui.dp(32));
+        bounds.setMargins(ui.dp(48), ui.dp(7), ui.dp(8), ui.dp(6));
+        column.addView(bar, bounds);
+        searchScope = ui.text("", 12, Ui.ACCENT, true);
+        searchScope.setMaxWidth(ui.dp(135));
+        searchScope.setSingleLine(true);
+        searchScope.setEllipsize(TextUtils.TruncateAt.END);
+        searchScope.setPadding(0, 0, ui.dp(8), 0);
+        searchScope.setOnClickListener(v -> showView(0));
+        bar.addView(searchScope);
+        searchInput = new EditText(this);
+        searchInput.setSingleLine(true);
+        searchInput.setTextSize(13);
+        searchInput.setHint("搜索素材");
+        searchInput.setContentDescription("搜索素材");
+        searchInput.setHintTextColor(ui.color(Ui.SUB));
+        searchInput.setTextColor(ui.color(Ui.TEXT));
+        searchInput.setBackgroundColor(Color.TRANSPARENT);
+        searchInput.setPadding(0, 0, 0, 0);
+        searchInput.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
+        searchInput.setOnEditorActionListener((v,action,event) -> {
+            if (action != android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH) return false;
+            getSystemService(android.view.inputmethod.InputMethodManager.class).hideSoftInputFromWindow(v.getWindowToken(), 0);
+            v.clearFocus();
+            return true;
+        });
+        ui.grow(bar, searchInput);
+        searchCount = ui.text("", 12, Ui.SUB, false);
+        bar.addView(searchCount);
+        searchInput.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                if (updatingSearch) return;
+                query = s.toString().trim();
+                inputHandler.removeCallbacks(searchRefresh);
+                inputHandler.postDelayed(searchRefresh, 140);
+            }
+            @Override public void afterTextChanged(Editable s) {}
+        });
+        syncSearch();
+    }
+    private void syncSearch() {
+        if (searchInput == null) return;
+        String name = "";
+        if (!folder.isEmpty()) name = organizer.folderPath(folder);
+        else if (!tag.isEmpty()) name = "#" + tag;
+        else if (!smart.isEmpty()) {
+            JSONObject rule = db.find(library, "smart", smart);
+            if (rule != null) name = rule.optString("name");
+        } else if (view != 0) name = VIEWS[view];
+        else if (shuffle) name = "随机模式";
+        searchScope.setEllipsize(folder.isEmpty() ? TextUtils.TruncateAt.END : TextUtils.TruncateAt.START);
+        searchScope.setVisibility(name.isEmpty() ? View.GONE : View.VISIBLE);
+        searchScope.setContentDescription(name.isEmpty() ? null : "清除范围：" + name);
+        searchScope.setText(name.isEmpty() ? "" : name + " ×");
+        if (!query.equals(searchInput.getText().toString())) {
+            updatingSearch = true;
+            searchInput.setText(query);
+            updatingSearch = false;
+        }
+    }
+    private String imageOrderKey() { return "image_order_" + library; }
+    private boolean moveImage(String source, String target, boolean after) {
+        if (view == TRASH || source.equals(target)) return false;
+        List<String> ids = new ArrayList<>();
+        for (JSONObject entry : displayed) ids.add(entry.optString("id"));
+        if (!ids.contains(source) || !ids.contains(target)) return false;
+        Ordering.move(db.prefs, imageOrderKey(), ids, source, target, after);
+        order = MANUAL_ORDER;
+        shuffle = false;
+        db.prefs.edit().putInt("order", order).putBoolean("shuffle_mode", false).apply();
+        inputHandler.post(() -> { syncSearch(); updateGrid(); updateOpenDrawer(); });
+        return true;
+    }
+    private void itemMenu(JSONObject item, View anchor, float x, float y) {
+        if (item.optBoolean("trashed")) {
+            ui.menu(anchor, x, y, new String[]{"恢复", "永久删除"}, choice -> {
+                if (choice == 0) setTrash(Collections.singletonList(item), false);
+                else ui.ask("永久删除", item.optString("name"), "删除", () -> {
+                    String where = library;
+                    job("正在删除…", () -> { db.purge(where, item); return "已永久删除"; });
+                });
+            });
+            return;
+        }
+        ui.menu(anchor, x, y, new String[]{"打开素材", "选择素材", "编辑标签", "编辑所属文件夹", "移到回收站"}, choice -> {
+            if (choice == 0) new Preview(this, item).showImages(displayed);
+            else if (choice == 1) toggle(item.optString("id"));
+            else if (choice == 2) organizer.batchTags(Collections.singletonList(item), false);
+            else if (choice == 3) organizer.pickFolders("编辑所属文件夹", Data.list(item, "folders"), ids -> {
+                organizer.replaceFolders(item, ids);
+                saveItems(Collections.singletonList(item));
+            });
+            else setTrash(Collections.singletonList(item), true);
+        });
+    }
+    void randomFiltersChanged() { randomSeed = new Random().nextInt(); updateGrid(); if (masonry != null) masonry.scrollTo(0, 0); }
     private void openItem(int position) {
         if (position >= displayed.size()) return;
         JSONObject item = displayed.get(position);
@@ -422,6 +630,7 @@ public final class MainActivity extends Activity {
             items.add(item);
         }
         if (shuffle) Collections.shuffle(items, new Random(randomSeed));
+        else if (order == MANUAL_ORDER) Ordering.apply(items, Ordering.read(db.prefs, imageOrderKey()), item -> item.optString("id"));
         else if (view == 4) items.sort(Comparator.comparing(item -> item.optString("sha256")));
         else if (order == 6) items.sort(Comparator.comparingInt(item -> (randomSeed + item.optString("id")).hashCode()));
         else {
@@ -437,6 +646,7 @@ public final class MainActivity extends Activity {
             items.sort(comparator);
         }
         displayed = items;
+        if (searchCount != null) searchCount.setText(Integer.toString(items.size()));
         Set<String> visibleIds = new HashSet<>();
         for (JSONObject item : displayed) visibleIds.add(item.optString("id"));
         selected.retainAll(visibleIds);
@@ -511,18 +721,7 @@ public final class MainActivity extends Activity {
     }
     private void showSelection() {
         selectionBar.removeAllViews();
-        if (selected.isEmpty()) {
-            if (view != 0 || !folder.isEmpty() || !tag.isEmpty() || !smart.isEmpty()) {
-                String label = !folder.isEmpty() ? organizer.folderPath(folder) : !tag.isEmpty() ? "#" + tag : VIEWS[view];
-                if (!smart.isEmpty()) {
-                    JSONObject record = db.find(library, "smart", smart);
-                    if (record != null) label = record.optString("name");
-                }
-                selectionBar.addView(ui.compact(label, Integer.toString(displayed.size()), true, null, null),
-                        new LinearLayout.LayoutParams(-1, ui.dp(42)));
-            }
-            return;
-        }
+        if (selected.isEmpty()) return;
         ui.grow(selectionBar, ui.text("已选 " + selected.size() + " 项", 13, Ui.ACCENT, true));
         selectionBar.addView(ui.button("全选", Ui.BG, Ui.ACCENT, () -> {
             for (JSONObject item : displayed) selected.add(item.optString("id"));
@@ -651,7 +850,7 @@ public final class MainActivity extends Activity {
         String where = library, destination = folder;
         Uri uri = intent.getData();
         if (uri != null && code == PICK_BACKGROUND) {
-            job("正在处理背景图…", () -> { appearance.importImage(uri); return "背景图已应用"; });
+            previewBackground(uri);
         } else if (code == PICK) {
             List<Uri> sources = Intake.streams(intent);
             job("正在导入文件…", () -> {
@@ -694,12 +893,7 @@ public final class MainActivity extends Activity {
                 return "原件已保存";
             }); else job("正在更换原件…", () -> {
                 JSONObject incoming = Intake.file(db, uri, "", "", "", "", null);
-                for (String key : new String[]{"ext","mime","sha256","size","width","height","duration","palette","visualHash"}) {
-                    item.remove(key);
-                    if (incoming.has(key)) Data.set(item, key, incoming.opt(key));
-                }
-                Data.set(item, "modified", System.currentTimeMillis());
-                db.save(where, "item", item);
+                db.replaceAsset(where, item, incoming);
                 return "原件已更换";
             });
         }
@@ -722,29 +916,38 @@ public final class MainActivity extends Activity {
     }
     private void settings(LinearLayout panel) {
         section(panel, "外观");
-        appearanceScale(panel, "主页图片缩放", Appearance.WALL, 60, 180);
-        appearanceScale(panel, "工具栏缩放", Appearance.DRAWER, 75, 125);
-        ui.option(panel, "界面颜色", String.format(Locale.ROOT, "#%06X", appearance.background() & 0xffffff), this::chooseColor, null);
-        ui.option(panel, "背景图", appearance.hasImage() ? "已设置" : "选择图片", this::chooseBackground, null);
+        appearanceScale(panel, "主页图片缩放", Appearance.WALL, 25, 350);
+        appearanceScale(panel, "工具栏缩放", Appearance.DRAWER, 55, 165);
+        row(panel, "界面颜色", String.format(Locale.ROOT, "#%06X", appearance.background() & 0xffffff), this::chooseColor);
+        row(panel, "背景图", appearance.hasImage() ? "已设置" : "选择图片", this::chooseBackground);
         appearanceScale(panel, "背景图透明度", Appearance.OPACITY, 0, 100);
+        row(panel, "恢复默认外观", "", () -> ui.ask("恢复默认外观", "将重置颜色、背景图、缩放和工具栏位置。", "恢复默认", () -> {
+            try {
+                appearance.reset();
+                render();
+            } catch (IOException error) { ui.toast("无法恢复默认外观"); }
+        }));
+        ui.separator(panel);
         section(panel, "分享与图库匹配");
-        ui.option(panel, "照片读取权限", GalleryCapture.allowed(this) ? "已授权" : "允许读取分享时间窗口内的图片", () ->
-                requestPermissions(new String[]{GalleryCapture.permission()}, 81), null);
+        row(panel, "照片读取权限", GalleryCapture.allowed(this) ? "已授权" : "允许读取分享时间窗口内的图片", () ->
+                requestPermissions(new String[]{GalleryCapture.permission()}, 81));
         shareWindow(panel, "before", "分享前 · 最后一张");
         shareWindow(panel, "after", "分享后 · 第一张");
         section(panel, "Eagle 互导与素材库");
-        ui.option(panel, "导入交换包", "Bird / Eagle .birdpack", () -> { closeDrawer(); importPack(); }, null);
-        ui.option(panel, "导出交换包", "导出当前库", () -> { closeDrawer(); exportPack(null); }, null);
-        ui.option(panel, "导出素材清单", "保存为 CSV", () ->
-                startActivityForResult(document(Intent.ACTION_CREATE_DOCUMENT, "text/csv").putExtra(Intent.EXTRA_TITLE, "Bird 素材清单.csv"), EXPORT_CSV), null);
-        ui.option(panel, "管理素材库", "创建、切换或重命名", this::libraries, null);
+        row(panel, "导入交换包", "Bird / Eagle .birdpack", this::importPack);
+        row(panel, "导出交换包", "导出当前库", () -> exportPack(null));
+        row(panel, "导出素材清单", "保存为 CSV", () ->
+                startActivityForResult(document(Intent.ACTION_CREATE_DOCUMENT, "text/csv").putExtra(Intent.EXTRA_TITLE, "Bird 素材清单.csv"), EXPORT_CSV));
+        row(panel, "管理素材库", "创建、切换或重命名", this::libraries);
         section(panel, "Bird " + ReleaseUpdates.installed(this).versionName);
-        ui.option(panel, "检查更新", "从 GitHub Releases 检查", () -> ReleaseUpdates.check(this), null);
+        row(panel, "检查更新", "从 GitHub Releases 检查", () -> ReleaseUpdates.check(this));
     }
     private void appearanceScale(LinearLayout panel, String label, String key, int min, int max) {
-        ui.option(panel, label, appearance.percent(key) + "%", () -> {
+        row(panel, label, appearance.percent(key) + "%", () -> {
             LinearLayout body = ui.dialogPanel();
-            TextView value = ui.text(appearance.percent(key) + "%", 21, Ui.ACCENT, true);
+            AppearancePreview preview = addAppearancePreview(body);
+            preview.set(key, appearance.percent(key));
+            TextView value = ui.text(appearance.percent(key) + "%", 20, Ui.ACCENT, true);
             body.addView(value);
             SeekBar slider = new SeekBar(this);
             slider.setContentDescription(label);
@@ -753,7 +956,7 @@ public final class MainActivity extends Activity {
             slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
                 @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
                     value.setText((progress + min) + "%");
-                    if (Appearance.OPACITY.equals(key)) backgroundLayer.setAlpha((progress + min) / 100f);
+                    preview.set(key, progress + min);
                 }
                 @Override public void onStartTrackingTouch(SeekBar bar) {}
                 @Override public void onStopTrackingTouch(SeekBar bar) {}
@@ -766,7 +969,7 @@ public final class MainActivity extends Activity {
                     }).setPositiveButton("保存", (d,n) -> storeScale(key, slider.getProgress() + min)).create();
             dialog.setOnDismissListener(d -> applyAppearance());
             dialog.show();
-        }, null);
+        });
     }
     private void storeScale(String key, int number) {
         appearance.setPercent(key, number);
@@ -775,8 +978,17 @@ public final class MainActivity extends Activity {
     }
     private void chooseColor() {
         LinearLayout body = ui.dialogPanel();
+        AppearancePreview preview = addAppearancePreview(body);
         EditText code = ui.field(body, "颜色代码（#RRGGBB）", String.format(Locale.ROOT, "#%06X", appearance.background() & 0xffffff),
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
+        code.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                String hex = s.toString().trim();
+                if (hex.matches("#?[a-fA-F0-9]{6}")) preview.color(Color.parseColor(hex.startsWith("#") ? hex : "#" + hex));
+            }
+            @Override public void afterTextChanged(Editable s) {}
+        });
         LinearLayout swatches = ui.row();
         String[] colors = {"#222637", "#172D50", "#283D37", "#482B42", "#4B3930", "#E5E0D7"};
         for (String hex : colors) {
@@ -793,11 +1005,55 @@ public final class MainActivity extends Activity {
             String value = Ui.value(code);
             if (!value.matches("#?[0-9A-Fa-f]{6}")) { code.setError("请输入 6 位十六进制颜色"); return; }
             appearance.setColor(Color.parseColor(value.startsWith("#") ? value : "#" + value));
-            applyAppearance();
             dialog.dismiss();
-            showDrawer("settings");
+            render();
         }));
         dialog.show();
+    }
+    private AppearancePreview addAppearancePreview(LinearLayout body) {
+        List<Bitmap> examples = new ArrayList<>();
+        for (JSONObject item : displayed) {
+            File file = db.file(item);
+            if (file == null) continue;
+            Bitmap image = thumbs.get(file.getName() + ":" + item.optString("mime"));
+            if (image != null) examples.add(image);
+            if (examples.size() == 10) break;
+        }
+        AppearancePreview preview = new AppearancePreview(this, examples);
+        body.addView(preview, new LinearLayout.LayoutParams(-1, ui.dp(128)));
+        ui.space(body, 7);
+        return preview;
+    }
+    private void previewBackground(Uri uri) {
+        AlertDialog loading = ui.alert().setMessage("正在处理背景图…").setCancelable(false).show();
+        Data.IO.execute(() -> {
+            File staged = null;
+            try {
+                staged = appearance.stageImage(uri);
+                Bitmap image = Data.image(staged, 950);
+                File file = staged;
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) { file.delete(); return; }
+                    loading.dismiss();
+                    LinearLayout panel = ui.dialogPanel();
+                    addAppearancePreview(panel).image(image);
+                    AlertDialog dialog = ui.alert().setTitle("背景图预览").setView(panel).setNegativeButton("取消", null)
+                            .setPositiveButton("应用", (d,n) -> {
+                                try { appearance.installImage(file); applyAppearance(); updateOpenDrawer(); }
+                                catch (IOException error) { ui.toast("无法保存背景图"); }
+                            }).create();
+                    dialog.setOnDismissListener(d -> file.delete());
+                    dialog.show();
+                });
+            } catch (IOException error) {
+                if (staged != null) staged.delete();
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    loading.dismiss();
+                    ui.toast("无法读取这张背景图");
+                });
+            }
+        });
     }
     private void chooseBackground() {
         String[] options = appearance.hasImage() ? new String[]{"更换背景图", "移除背景图"} : new String[]{"选择背景图"};
@@ -821,7 +1077,7 @@ public final class MainActivity extends Activity {
         toggle.setMinHeight(ui.dp(46));
         toggle.setOnCheckedChangeListener((button, checked) -> db.prefs.edit().putBoolean(enabled, checked).apply());
         panel.addView(toggle);
-        ui.option(panel, label + "的时间窗口", GalleryCapture.seconds(db, side) + " 秒", () -> {
+        row(panel, label + "的时间窗口", GalleryCapture.seconds(db, side) + " 秒", () -> {
             LinearLayout form = ui.dialogPanel();
             EditText input = ui.field(form, "秒（1–1800）", Integer.toString(GalleryCapture.seconds(db, side)), InputType.TYPE_CLASS_NUMBER);
             AlertDialog dialog = ui.alert().setTitle(label).setView(form).setNegativeButton("取消", null).setPositiveButton("保存", null).create();
@@ -834,7 +1090,7 @@ public final class MainActivity extends Activity {
                 } catch (NumberFormatException error) { input.setError("请输入 1 到 1800"); }
             }));
             dialog.show();
-        }, null);
+        });
     }
     @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] result) {
         super.onRequestPermissionsResult(code, permissions, result);
