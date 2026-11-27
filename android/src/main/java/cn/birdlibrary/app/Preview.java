@@ -94,7 +94,8 @@ final class Preview {
     }
     private void buildViewer() {
         FrameLayout root = new FrameLayout(activity) {
-            private float x, y, rawX, rawY, angle, distance, lastX, lastY;
+            private float x, y, rawX, rawY, lastX, lastY;
+            private final TwoFingerTransform pinch = new TwoFingerTransform();
             private boolean swipe, dragging, multi, held, pan;
             private final HoldRing holdRing = new HoldRing(ui);
             private final Runnable hold = () -> {
@@ -109,7 +110,8 @@ final class Preview {
                     x = event.getX(); y = event.getY(); rawX = event.getRawX(); rawY = event.getRawY();
                     boolean imageArea = !moving && activeSlide != null && y > ui.dp(52);
                     swipe = imageArea && activeSlide.zoom <= 1.015f;
-                    pan = imageArea && activeSlide.zoom > 1.015f && activeSlide.hits(x, y);
+                    pan = imageArea && !swipe && activeSlide.hits(x, y);
+                    pinch.reset();
                     dragging = multi = held = false;
                     lastX = x;
                     lastY = y;
@@ -120,22 +122,12 @@ final class Preview {
                     multi = true;
                     pan = swipe = false;
                     if (dragging) { settle(); dragging = false; }
-                    if (event.getPointerCount() == 2) {
-                        angle = angle(event);
-                        distance = distance(event);
-                    }
+                    pinch.reset();
+                    pinch.update(event);
                 }
-                if (action == MotionEvent.ACTION_POINTER_UP) {
-                    distance = 0;
-                }
-                if (action == MotionEvent.ACTION_MOVE && multi && event.getPointerCount() == 2 && !moving && activeSlide != null) {
-                    float next = angle(event);
-                    float turn = (next - angle + 540) % 360 - 180;
-                    float nextDistance = distance(event);
-                    if (distance > 0) activeSlide.transform(turn, nextDistance / distance);
-                    angle = next;
-                    distance = nextDistance;
-                }
+                if (action == MotionEvent.ACTION_POINTER_UP) pinch.reset();
+                if (action == MotionEvent.ACTION_MOVE && multi && !moving && activeSlide != null && pinch.update(event))
+                    activeSlide.transform(pinch);
                 float dx = event.getX() - x, dy = event.getY() - y;
                 if (action == MotionEvent.ACTION_MOVE && Math.hypot(dx, dy) > ui.dp(7)) holdRing.cancel();
                 if (held) {
@@ -182,12 +174,6 @@ final class Preview {
                 super.dispatchTouchEvent(cancel);
                 cancel.recycle();
             }
-            private float angle(MotionEvent e) {
-                return (float) Math.toDegrees(Math.atan2(e.getY(1) - e.getY(0), e.getX(1) - e.getX(0)));
-            }
-            private float distance(MotionEvent e) {
-                return (float) Math.hypot(e.getX(1) - e.getX(0), e.getY(1) - e.getY(0));
-            }
             @Override public boolean onTouchEvent(MotionEvent event) { return true; }
             @Override protected void onDetachedFromWindow() { holdRing.cancel(); super.onDetachedFromWindow(); }
         };
@@ -203,6 +189,7 @@ final class Preview {
         top.setPadding(ui.dp(14), ui.dp(4), ui.dp(8), 0);
         slideCount = ui.text("", 14, Ui.TEXT, true);
         ui.grow(top, slideCount);
+        viewerButton(top, "↺", "复原图片位置", () -> { if (!moving && activeSlide != null) activeSlide.resetPosition(); });
         viewerButton(top, "ⓘ", "素材信息", () -> { if (!moving) showInfo(); });
         viewerButton(top, "×", "关闭预览", () -> dialog.dismiss());
         root.addView(top, new FrameLayout.LayoutParams(-1, ui.dp(52), Gravity.TOP));
@@ -370,21 +357,26 @@ final class Preview {
             image.getImageMatrix().mapRect(area);
             return area.contains(point[0],point[1]);
         }
-        void transform(float turn, float factor) {
+        void transform(TwoFingerTransform gesture) {
             if (media == null) return;
             media.animate().cancel();
-            rotation = (rotation + turn) % 360f;
-            zoom = Math.max(.25f, Math.min(7, zoom * factor));
+            float nextZoom = Math.max(.25f, Math.min(7, zoom * gesture.scale));
+            float originX = slideHost.getLeft() + getTranslationX() + media.getWidth() / 2f;
+            float originY = slideHost.getTop() + media.getHeight() / 2f;
+            float[] center = {originX + media.getTranslationX(), originY + media.getTranslationY()};
+            TwoFingerTransform.place(center, gesture.fromX, gesture.fromY, gesture.toX, gesture.toY,
+                    nextZoom / zoom, gesture.rotation);
+            rotation = (rotation + gesture.rotation) % 360f;
+            zoom = nextZoom;
             media.setRotation(rotation);
             media.setScaleX(zoom);
             media.setScaleY(zoom);
-            pan(0, 0);
+            media.setTranslationX(center[0] - originX);
+            media.setTranslationY(center[1] - originY);
         }
         void pan(float dx, float dy) {
-            float limitX = getWidth() * Math.max(0, zoom - 1) / 2f;
-            float limitY = getHeight() * Math.max(0, zoom - 1) / 2f;
-            media.setTranslationX(Math.max(-limitX, Math.min(limitX, media.getTranslationX() + dx)));
-            media.setTranslationY(Math.max(-limitY, Math.min(limitY, media.getTranslationY() + dy)));
+            media.setTranslationX(media.getTranslationX() + dx);
+            media.setTranslationY(media.getTranslationY() + dy);
         }
         void resetPosition() {
             if (media == null) return;

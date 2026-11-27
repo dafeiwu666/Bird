@@ -288,7 +288,7 @@ final class Data extends SQLiteOpenHelper {
         save(library, "item", item);
         removeUnused(prior);
     }
-    private void removeUnused(File asset) {
+    void removeUnused(File asset) {
         if (asset == null) return;
         for (JSONObject lib : all(DEFAULT, "library")) for (JSONObject entry : all(lib.optString("id"), "item"))
             if (asset.getName().equals(entry.optString("sha256"))) return;

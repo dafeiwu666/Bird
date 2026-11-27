@@ -46,6 +46,9 @@ final class GalleryMasonry extends ScrollView {
         wall.reset = true;
         wall.requestLayout();
     }
+    void eachVisible(java.util.function.BiConsumer<Integer, View> callback) {
+        wall.children.forEach(callback);
+    }
     @Override protected void onScrollChanged(int x, int y, int oldX, int oldY) {
         super.onScrollChanged(x, y, oldX, oldY);
         if (!updating && y != oldY) {

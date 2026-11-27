@@ -21,14 +21,20 @@ final class Ordering {
         values.sort(Comparator.comparingInt(value -> ranks.getOrDefault(key.apply(value), Integer.MAX_VALUE)));
     }
     static void move(SharedPreferences prefs, String key, Collection<String> shown, String source, String target, boolean after) {
-        if (source.equals(target)) return;
+        move(prefs, key, shown, Collections.singleton(source), target, after);
+    }
+    static void move(SharedPreferences prefs, String key, Collection<String> shown, Collection<String> sources,
+                     String target, boolean after) {
+        if (sources.contains(target)) return;
         List<String> saved = read(prefs, key);
         List<String> order = new ArrayList<>(new LinkedHashSet<>(shown));
         Set<String> known = new HashSet<>(order);
         for (String entry : saved) if (known.add(entry)) order.add(entry);
-        order.remove(source);
+        List<String> moving = new ArrayList<>();
+        for (String id : order) if (sources.contains(id)) moving.add(id);
+        order.removeAll(moving);
         int at = order.indexOf(target);
-        order.add(at == -1 ? order.size() : at + (after ? 1 : 0), source);
+        order.addAll(at == -1 ? order.size() : at + (after ? 1 : 0), moving);
         prefs.edit().putString(key, new JSONArray(order).toString()).apply();
     }
 }

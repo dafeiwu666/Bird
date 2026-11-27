@@ -42,7 +42,8 @@ public final class MainActivity extends Activity {
     private Insets safe = Insets.NONE;
     private int keyboardBottom;
     private LinearLayout searchBar;
-    private View addButton;
+    private View addButton, editorButton;
+    private boolean editingSelection;
     private FrameLayout previewHost, previewToolbar;
     private LinearLayout previewPanel;
     private TextView previewToggle;
@@ -110,6 +111,9 @@ public final class MainActivity extends Activity {
             returnToTags = state.getBoolean("returnToTags");
             tagManagerGroup = state.getString("tagManagerGroup", "");
             pendingFile = state.getString("pendingFile");
+            editingSelection = state.getBoolean("editingSelection");
+            ArrayList<String> selection = state.getStringArrayList("selected");
+            if (selection != null) selected.addAll(selection);
             ArrayList<String> exported = state.getStringArrayList("pendingExport");
             if (exported != null) pendingExport = new LinkedHashSet<>(exported);
         }
@@ -129,6 +133,8 @@ public final class MainActivity extends Activity {
         state.putBoolean("returnToTags", returnToTags);
         state.putString("tagManagerGroup", tagManagerGroup);
         state.putString("pendingFile", pendingFile);
+        state.putBoolean("editingSelection", editingSelection);
+        state.putStringArrayList("selected", new ArrayList<>(selected));
         if (pendingExport != null) state.putStringArrayList("pendingExport", new ArrayList<>(pendingExport));
     }
     @Override protected void onResume() {
@@ -185,6 +191,8 @@ public final class MainActivity extends Activity {
         searchInput = null;
         if (addButton != null) content.removeView(addButton);
         addButton = null;
+        if (editorButton != null) content.removeView(editorButton);
+        editorButton = null;
         page = new FrameLayout(this);
         pageHost.addView(page, new FrameLayout.LayoutParams(-1, -1));
         if (tagsPage) showTagManager();
@@ -257,7 +265,7 @@ public final class MainActivity extends Activity {
         if (addButton != null) {
             int size = ui.dp(45), gap = ui.dp(6);
             float left = content.getWidth() - safe.right - ui.dp(65);
-            float top = content.getHeight() - safe.bottom - ui.dp(65);
+            float top = content.getHeight() - safe.bottom - ui.dp(126);
             float allowedX = left - gap - size, allowedY = top - gap - size;
             if (x > allowedX && y > allowedY) {
                 if (x - allowedX < y - allowedY && allowedX >= limits.left) x = allowedX;
@@ -282,6 +290,7 @@ public final class MainActivity extends Activity {
         if (addButton != null) addButton.setBackground(ui.bgAlpha(Ui.MINT, 26, Ui.LINE, toolbarOpacity));
         if (searchBar != null) searchBar.setBackground(ui.bgAlpha(Ui.PAPER, 14, Ui.LINE,
                 appearance.percent(Appearance.SEARCH_OPACITY)));
+        if (editorButton != null) editorButton.setBackground(ui.bgAlpha(Ui.MINT, 26, Ui.LINE, toolbarOpacity));
         if (searchScope != null) searchScope.setTextColor(ui.color(Ui.ACCENT));
         if (empty != null) empty.setBackground(ui.bg(Ui.PAPER, 24, Ui.LINE));
     }
@@ -293,13 +302,37 @@ public final class MainActivity extends Activity {
         button.setElevation(ui.dp(9));
         addButton = button;
         content.addView(button, new FrameLayout.LayoutParams(ui.dp(51), ui.dp(51), Gravity.BOTTOM | Gravity.RIGHT));
+        FrameLayout brush = new FrameLayout(this);
+        brush.setFocusable(true);
+        brush.setElevation(ui.dp(9));
+        brush.setContentDescription("编辑模式");
+        brush.setOnClickListener(v -> beginEditor());
+        brush.addView(new Mark(this, "brush", ui.color(Ui.TEXT)),
+                new FrameLayout.LayoutParams(ui.dp(24), ui.dp(24), Gravity.CENTER));
+        editorButton = brush;
+        content.addView(brush, new FrameLayout.LayoutParams(ui.dp(51), ui.dp(51), Gravity.BOTTOM | Gravity.RIGHT));
         placeAddButton();
     }
     private void placeAddButton() {
         if (addButton == null) return;
         addButton.setTranslationX(-safe.right - ui.dp(14));
         addButton.setTranslationY(-safe.bottom - ui.dp(14));
-        addButton.setVisibility(keyboardBottom > safe.bottom || !selected.isEmpty() || view == TRASH ? View.GONE : View.VISIBLE);
+        int visible = keyboardBottom > safe.bottom || editingSelection || !selected.isEmpty() || view == TRASH ? View.GONE : View.VISIBLE;
+        addButton.setVisibility(visible);
+        if (editorButton != null) {
+            editorButton.setTranslationX(-safe.right - ui.dp(14));
+            editorButton.setTranslationY(-safe.bottom - ui.dp(75));
+            editorButton.setVisibility(visible);
+        }
+    }
+    private void beginEditor() {
+        if (CanvasEditor.hasDraft(db, library)) {
+            CanvasEditor.open(this, library, Collections.emptyList());
+            return;
+        }
+        editingSelection = true;
+        selected.clear();
+        refreshSelection();
     }
     private void showTagManager() {
         LinearLayout page = ui.column();
@@ -574,7 +607,7 @@ public final class MainActivity extends Activity {
     }
     @Override public void onBackPressed() {
         if (previewHost != null) { if (!previewSaving) closePreview(); return; }
-        if (!selected.isEmpty()) { selected.clear(); updateGrid(); }
+        if (editingSelection || !selected.isEmpty()) { clearSelection(); }
         else if (tagsPage || helpPage) { tagsPage = false; helpPage = false; render(); }
         else if (returnToTags) { resetScope(); returnToTags = false; tagsPage = true; render(); }
         else if (shuffle) { shuffle = false; db.prefs.edit().putBoolean("shuffle_mode", false).apply(); updateGrid(); }
@@ -597,10 +630,12 @@ public final class MainActivity extends Activity {
                 JSONObject item = displayed.get(position);
                 card.bind(item);
                 String id = item.optString("id");
-                PressDrag.bind(card, ui, view == TRASH ? null : new PressDrag.Item(PressDrag.IMAGE, id, folder),
-                        (anchor, x, y) -> itemMenu(item, anchor, x, y));
+                PressDrag.bind(card, ui, () -> {
+                            if (!editingSelection && selected.add(id)) refreshSelection();
+                        }, () -> editingSelection ? null : new PressDrag.Item(PressDrag.IMAGE, id, folder, selected),
+                        (anchor, x, y) -> { if (!editingSelection) itemMenu(item, anchor, x, y); });
                 PressDrag.drop(card, ui, PressDrag.IMAGE,
-                        (source, x, y) -> moveImage(source.id, id, y > card.getHeight() * .5f));
+                        (source, x, y) -> moveImages(source.ids, id, y > card.getHeight() * .5f));
                 card.picture.getLayoutParams().height = Math.max(1, pictureHeight);
                 return card;
             }
@@ -680,12 +715,12 @@ public final class MainActivity extends Activity {
         }
     }
     private String imageOrderKey() { return "image_order_" + library; }
-    private boolean moveImage(String source, String target, boolean after) {
-        if (view == TRASH || source.equals(target)) return false;
+    private boolean moveImages(List<String> sources, String target, boolean after) {
+        if (sources.isEmpty() || sources.contains(target)) return false;
         List<String> ids = new ArrayList<>();
         for (JSONObject entry : displayed) ids.add(entry.optString("id"));
-        if (!ids.contains(source) || !ids.contains(target)) return false;
-        Ordering.move(db.prefs, imageOrderKey(), ids, source, target, after);
+        if (!ids.containsAll(sources) || !ids.contains(target)) return false;
+        Ordering.move(db.prefs, imageOrderKey(), ids, sources, target, after);
         order = MANUAL_ORDER;
         shuffle = false;
         db.prefs.edit().putInt("order", order).putBoolean("shuffle_mode", false).apply();
@@ -693,35 +728,69 @@ public final class MainActivity extends Activity {
         return true;
     }
     private void itemMenu(JSONObject item, View anchor, float x, float y) {
-        if (item.optBoolean("trashed")) {
-            ui.menu(anchor, x, y, new String[]{"恢复", "永久删除"}, choice -> {
-                if (choice == 0) setTrash(Collections.singletonList(item), false);
-                else ui.ask("永久删除", item.optString("name"), "删除", () -> {
-                    String where = library;
-                    job("正在删除…", () -> { db.purge(where, item); return "已永久删除"; });
+        List<JSONObject> items = new ArrayList<>();
+        for (JSONObject entry : displayed) if (selected.contains(entry.optString("id"))) items.add(entry);
+        if (items.isEmpty()) return;
+        Map<String, Runnable> menu = new LinkedHashMap<>();
+        if (view == TRASH) {
+            menu.put("恢复", () -> setTrash(items, false));
+            menu.put("永久删除", () -> ui.ask("永久删除", "将永久删除所选 " + items.size() + " 项素材。", "删除", () -> {
+                String where = library;
+                clearSelection();
+                job("正在删除…", () -> {
+                    for (JSONObject entry : items) db.purge(where, entry);
+                    return "已永久删除 " + items.size() + " 项";
+                });
+            }));
+        } else {
+            if (items.size() == 1) menu.put("打开素材", () -> new Preview(this, item).showImages(displayed));
+            menu.put("添加标签", () -> organizer.batchTags(items, false));
+            menu.put("移除标签", () -> organizer.batchTags(items, true));
+            menu.put(items.size() == 1 ? "编辑所属文件夹" : "添加到文件夹", () -> {
+                List<String> original = items.size() == 1 ? Data.list(item, "folders") : Collections.emptyList();
+                organizer.pickFolders(items.size() == 1 ? "编辑所属文件夹" : "添加到文件夹", original, ids -> {
+                    for (JSONObject entry : items) {
+                        if (items.size() == 1) organizer.replaceFolders(entry, ids);
+                        else organizer.addFolders(entry, ids);
+                    }
+                    saveItems(items);
                 });
             });
-            return;
+            menu.put("设置评分", () -> ui.choose("设置评分", new String[]{"无评分", "★", "★★", "★★★", "★★★★", "★★★★★"}, stars -> {
+                for (JSONObject entry : items) Data.set(entry, "rating", stars);
+                saveItems(items);
+            }));
+            menu.put("运行动作", () -> organizer.runAction(items));
+            Set<String> ids = new LinkedHashSet<>(selected);
+            menu.put("导出到 Eagle", () -> exportPack(ids));
+            menu.put("移到回收站", () -> setTrash(items, true));
         }
-        ui.menu(anchor, x, y, new String[]{"打开素材", "选择素材", "编辑标签", "编辑所属文件夹", "移到回收站"}, choice -> {
-            if (choice == 0) new Preview(this, item).showImages(displayed);
-            else if (choice == 1) toggle(item.optString("id"));
-            else if (choice == 2) organizer.batchTags(Collections.singletonList(item), false);
-            else if (choice == 3) organizer.pickFolders("编辑所属文件夹", Data.list(item, "folders"), ids -> {
-                organizer.replaceFolders(item, ids);
-                saveItems(Collections.singletonList(item));
-            });
-            else setTrash(Collections.singletonList(item), true);
-        });
+        List<String> choices = new ArrayList<>(menu.keySet());
+        ui.menu(anchor, x, y, choices.toArray(new String[0]), index -> menu.get(choices.get(index)).run());
     }
     void randomFiltersChanged() { randomSeed = new Random().nextInt(); updateGrid(); if (masonry != null) masonry.scrollTo(0, 0); }
     private void openItem(int position) {
         if (position >= displayed.size()) return;
         JSONObject item = displayed.get(position);
-        if (!selected.isEmpty()) toggle(item.optString("id"));
-        else new Preview(this, item).showImages(displayed);
+        if (editingSelection && !CanvasEditor.canEdit(db, item)) { ui.toast("编辑画布支持图片素材"); return; }
+        if (editingSelection || !selected.isEmpty()) {
+            if (!selected.add(item.optString("id"))) selected.remove(item.optString("id"));
+            refreshSelection();
+        } else new Preview(this, item).showImages(displayed);
     }
-    private void toggle(String id) { if (!selected.add(id)) selected.remove(id); updateGrid(); }
+    private void clearSelection() {
+        editingSelection = false;
+        selected.clear();
+        refreshSelection();
+    }
+    private void refreshSelection() {
+        if (masonry == null) return;
+        masonry.eachVisible((position, card) -> {
+            if (position < displayed.size()) ((Card) card).selection(displayed.get(position));
+        });
+        showSelection();
+        placeAddButton();
+    }
     private void updateGrid() {
         if (gridFrame == null) return;
         List<JSONObject> all = db.all(library, "item");
@@ -857,47 +926,21 @@ public final class MainActivity extends Activity {
     }
     private void showSelection() {
         selectionBar.removeAllViews();
-        if (selected.isEmpty()) return;
-        ui.grow(selectionBar, ui.text("已选 " + selected.size() + " 项", 13, Ui.ACCENT, true));
+        if (!editingSelection && selected.isEmpty()) return;
+        String label = editingSelection ? "图片 " + selected.size() : "已选 " + selected.size() + " 项";
+        ui.grow(selectionBar, ui.text(label, 13, Ui.ACCENT, true));
         selectionBar.addView(ui.button("全选", Ui.BG, Ui.ACCENT, () -> {
-            for (JSONObject item : displayed) selected.add(item.optString("id"));
-            updateGrid();
+            for (JSONObject item : displayed)
+                if (!editingSelection || CanvasEditor.canEdit(db, item)) selected.add(item.optString("id"));
+            refreshSelection();
         }));
-        selectionBar.addView(ui.button("取消", Ui.BG, Ui.ACCENT, () -> { selected.clear(); updateGrid(); }));
-        selectionBar.addView(ui.button("操作", Ui.BLUE, 0xffffffff, this::selectionOptions));
-    }
-    private void selectionOptions() {
-        List<JSONObject> items = new ArrayList<>();
-        for (JSONObject item : displayed) if (selected.contains(item.optString("id"))) items.add(item);
-        if (view == 6) ui.choose("回收站", new String[]{"恢复", "永久删除"}, index -> {
-            if (index == 0) setTrash(items, false);
-            else ui.ask("永久删除", "将永久删除所选素材。", "删除", () -> {
-                String where = library;
-                job("正在删除…", () -> {
-                    for (JSONObject item : items) db.purge(where, item);
-                    return "已永久删除 " + items.size() + " 项";
-                });
-                selected.clear();
-            });
-        });
-        else ui.choose("批量操作", new String[]{"添加标签", "移除标签", "添加到文件夹", "设置评分", "运行动作", "导出到 Eagle", "移到回收站"},
-                index -> {
-                    switch (index) {
-                        case 0: organizer.batchTags(items, false); break;
-                        case 1: organizer.batchTags(items, true); break;
-                        case 2: organizer.pickFolders("添加到文件夹", Collections.emptyList(), ids -> {
-                            for (JSONObject item : items) organizer.addFolders(item, ids);
-                            saveItems(items);
-                        }); break;
-                        case 3: ui.choose("设置评分", new String[]{"无评分","★","★★","★★★","★★★★","★★★★★"}, star -> {
-                            for (JSONObject item : items) Data.set(item, "rating", star);
-                            saveItems(items);
-                        }); break;
-                        case 4: organizer.runAction(items); break;
-                        case 5: exportPack(new LinkedHashSet<>(selected)); break;
-                        case 6: setTrash(items, true); break;
-                    }
-                });
+        selectionBar.addView(ui.button("取消", Ui.BG, Ui.ACCENT, this::clearSelection));
+        if (editingSelection) selectionBar.addView(ui.button("开始编辑", Ui.BLUE, 0xffffffff, () -> {
+            if (selected.isEmpty()) { ui.toast("请选择至少一张图片"); return; }
+            List<String> ids = new ArrayList<>(selected);
+            clearSelection();
+            CanvasEditor.open(this, library, ids);
+        }));
     }
     void setTrash(List<JSONObject> items, boolean state) {
         for (JSONObject item : items) Data.set(item, "trashed", state);
@@ -1408,14 +1451,11 @@ public final class MainActivity extends Activity {
             addView(picture, new LinearLayout.LayoutParams(-1, ui.dp(118)));
         }
         void bind(JSONObject item) {
-            boolean chosen = selected.contains(item.optString("id"));
+            selection(item);
             setBackground(ui.bg(Ui.PAPER, 11, 0));
-            check.setVisibility(chosen ? VISIBLE : GONE);
             picture.getLayoutParams().height = ui.dp(columns() == 1 ? 210 : columns() >= 3 ? 94 : 127);
-            String title = item.optString("name", "未命名");
             String ext = item.optString("ext", "").toUpperCase(Locale.ROOT);
             String type = ext.isEmpty() ? "文件" : ext;
-            setContentDescription(title + "，" + type + (chosen ? "，已选" : ""));
             glyph.setText("URL".equals(type) ? "↗" : type);
             File file = db.file(item);
             String mime = item.optString("mime");
@@ -1433,6 +1473,13 @@ public final class MainActivity extends Activity {
                 thumbs.put(key, bitmap);
                 runOnUiThread(() -> { if (key.equals(image.getTag())) showThumb(bitmap); });
             });
+        }
+        void selection(JSONObject item) {
+            boolean chosen = selected.contains(item.optString("id"));
+            check.setVisibility(chosen ? VISIBLE : GONE);
+            String ext = item.optString("ext").toUpperCase(Locale.ROOT);
+            setContentDescription(item.optString("name", "未命名") + "，" + (ext.isEmpty() ? "文件" : ext)
+                    + (chosen ? "，已选" : ""));
         }
         private void showThumb(Bitmap bitmap) { image.setImageBitmap(bitmap); glyph.setVisibility(GONE); }
     }
@@ -1475,6 +1522,17 @@ public final class MainActivity extends Activity {
                 case "tag":
                     Path tag = new Path(); tag.moveTo(4, 4); tag.lineTo(12, 4); tag.lineTo(21, 13); tag.lineTo(13, 21);
                     tag.lineTo(4, 12); tag.close(); c.drawPath(tag, paint); c.drawCircle(9, 9, 1.1f, paint); break;
+                case "brush":
+                    Path brush = new Path();
+                    brush.moveTo(8, 13); brush.lineTo(17, 4); brush.quadTo(19, 2, 21, 4);
+                    brush.quadTo(22, 5, 20, 7); brush.lineTo(11, 16); brush.close();
+                    c.drawPath(brush, paint);
+                    c.drawLine(15, 7, 18, 10, paint);
+                    Path bristles = new Path();
+                    bristles.moveTo(8, 13); bristles.cubicTo(3, 12, 5, 18, 2, 21);
+                    bristles.cubicTo(7, 22, 12, 19, 11, 16);
+                    c.drawPath(bristles, paint);
+                    break;
                 case "sliders":
                     for (int y = 6; y <= 18; y += 6) {
                         int x = y == 12 ? 14 : 8;

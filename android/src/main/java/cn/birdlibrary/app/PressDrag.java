@@ -4,18 +4,26 @@ import android.content.ClipData;
 import android.graphics.*;
 import android.graphics.drawable.Drawable;
 import android.view.*;
+import java.util.*;
+import java.util.function.Supplier;
 
 final class PressDrag implements View.OnTouchListener, View.OnAttachStateChangeListener {
     static final String IMAGE = "image", FOLDER = "folder", TAG = "tag";
     static final class Item {
         final String kind, id, scope;
-        Item(String kind, String id, String scope) { this.kind = kind; this.id = id; this.scope = scope; }
+        final List<String> ids;
+        Item(String kind, String id, String scope) { this(kind, id, scope, Collections.singletonList(id)); }
+        Item(String kind, String id, String scope, Collection<String> ids) {
+            this.kind = kind; this.id = id; this.scope = scope;
+            this.ids = new ArrayList<>(ids);
+        }
     }
     interface Menu { void open(View view, float x, float y); }
     interface Drop { boolean take(Item item, float x, float y); }
     private final View view;
     private final Ui ui;
-    private final Item item;
+    private final Supplier<Item> dragItem;
+    private final Runnable select;
     private final Menu menu;
     private final Drawable normal;
     private final int slop;
@@ -24,8 +32,8 @@ final class PressDrag implements View.OnTouchListener, View.OnAttachStateChangeL
     private float x, y;
     private final Runnable lift = this::lift;
 
-    private PressDrag(View view, Ui ui, Item item, Menu menu) {
-        this.view = view; this.ui = ui; this.item = item; this.menu = menu;
+    private PressDrag(View view, Ui ui, Runnable select, Supplier<Item> dragItem, Menu menu) {
+        this.view = view; this.ui = ui; this.dragItem = dragItem; this.select = select; this.menu = menu;
         this.holdRing = new HoldRing(ui);
         normal = view.getForeground();
         slop = ViewConfiguration.get(view.getContext()).getScaledTouchSlop();
@@ -33,9 +41,12 @@ final class PressDrag implements View.OnTouchListener, View.OnAttachStateChangeL
         view.setOnTouchListener(this);
     }
     static void bind(View view, Ui ui, Item item, Menu menu) {
+        bind(view, ui, null, item == null ? null : () -> item, menu);
+    }
+    static void bind(View view, Ui ui, Runnable select, Supplier<Item> dragItem, Menu menu) {
         Object prior = view.getTag(R.id.press_drag);
         if (prior instanceof PressDrag) ((PressDrag) prior).detach();
-        PressDrag press = new PressDrag(view, ui, item, menu);
+        PressDrag press = new PressDrag(view, ui, select, dragItem, menu);
         view.setTag(R.id.press_drag, press);
     }
     private void detach() {
@@ -45,6 +56,7 @@ final class PressDrag implements View.OnTouchListener, View.OnAttachStateChangeL
     private void lift() {
         if (!down) return;
         lifted = true;
+        if (select != null) select.run();
         view.setPressed(false);
         if (view.getParent() != null) view.getParent().requestDisallowInterceptTouchEvent(true);
         view.setForeground(new Outline(ui));
@@ -73,23 +85,38 @@ final class PressDrag implements View.OnTouchListener, View.OnAttachStateChangeL
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 x = event.getRawX(); y = event.getRawY(); down = true; consumed = false;
-                if (item != null) v.postDelayed(lift, 430);
+                boolean lifts = dragItem != null || select != null;
+                if (lifts) v.postDelayed(lift, 430);
                 if (menu != null) {
-                    long delay = item != null ? 430 : 240;
-                    long fill = item != null ? 1120 : 880;
+                    long delay = lifts ? 430 : 240;
+                    long fill = lifts ? 1120 : 880;
                     holdRing.start(v, x, y, delay, fill, this::show);
                 }
                 return false;
             case MotionEvent.ACTION_MOVE:
                 if (!down) return consumed;
                 if (Math.hypot(event.getRawX() - x, event.getRawY() - y) <= slop) return lifted;
-                if (lifted && item != null) {
+                Item item = lifted && dragItem != null ? dragItem.get() : null;
+                if (item != null) {
                     float hotX = event.getX(), hotY = event.getY();
                     View.DragShadowBuilder shadow = new View.DragShadowBuilder(v) {
                         @Override public void onProvideShadowMetrics(Point size, Point anchor) {
                             size.set(v.getWidth(), v.getHeight());
                             anchor.set(Math.max(0, Math.min(size.x - 1, (int) hotX)),
                                     Math.max(0, Math.min(size.y - 1, (int) hotY)));
+                        }
+                        @Override public void onDrawShadow(Canvas canvas) {
+                            super.onDrawShadow(canvas);
+                            if (item.ids.size() < 2) return;
+                            Paint ink = new Paint(Paint.ANTI_ALIAS_FLAG);
+                            float radius = ui.dp(16), inset = ui.dp(6);
+                            float cx = v.getWidth() - radius - inset, cy = radius + inset;
+                            ink.setColor(ui.color(Ui.BLUE));
+                            canvas.drawCircle(cx, cy, radius, ink);
+                            ink.setColor(Color.WHITE);
+                            ink.setTextSize(ui.dp(15));
+                            ink.setTextAlign(Paint.Align.CENTER);
+                            canvas.drawText(Integer.toString(item.ids.size()), cx, cy - (ink.ascent() + ink.descent()) / 2f, ink);
                         }
                     };
                     boolean started = v.startDragAndDrop(ClipData.newPlainText("Bird", ""), shadow, item, 0);
