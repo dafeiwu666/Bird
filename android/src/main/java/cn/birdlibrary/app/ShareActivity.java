@@ -11,8 +11,7 @@ import java.util.*;
 
 public final class ShareActivity extends Activity {
     private Intent job;
-    private boolean requesting;
-    private String shareId, importLibrary;
+    private boolean requesting, attachmentsFinished;
     private AlertDialog progress;
 
     @Override protected void onCreate(Bundle state) {
@@ -25,25 +24,24 @@ public final class ShareActivity extends Activity {
         List<Uri> streams;
         try { streams = Intake.streams(getIntent()); }
         catch (RuntimeException error) { message("无法读取分享内容"); finish(); return; }
-        if (!streams.isEmpty()) {
-            Data db = Data.get(this);
-            shareId = state == null ? Data.id() : state.getString("shareId", Data.id());
-            importLibrary = state == null ? db.active() : state.getString("importLibrary", db.active());
-            importStreams(streams);
-            return;
-        }
-        if (openFile) {
+        if (openFile && streams.isEmpty()) {
             message("没有可收藏的文件，请从右下角 ＋ 导入");
             finish();
             return;
         }
         job = state == null ? null : state.getParcelable("job");
         if (job == null) job = buildJob();
-        if (!job.getBooleanExtra("before", false) && !job.getBooleanExtra("after", false)) {
-            message("两个图库匹配窗口均已关闭"); finish(); return;
-        }
         requesting = state != null && state.getBoolean("requesting");
-        if (GalleryCapture.allowed(this)) startJob();
+        attachmentsFinished = state != null && state.getBoolean("attachmentsFinished");
+        if (!streams.isEmpty() && !attachmentsFinished) importStreams(streams);
+        else continueCapture();
+    }
+
+    private void continueCapture() {
+        if (!job.getBooleanExtra("before", false) && !job.getBooleanExtra("after", false)) {
+            if (!attachmentsFinished) message("两个图库匹配窗口均已关闭");
+            finish();
+        } else if (GalleryCapture.allowed(this)) startJob();
         else if (!requesting) permissionPrompt();
     }
 
@@ -56,31 +54,24 @@ public final class ShareActivity extends Activity {
         Ui ui = new Ui(this);
         progress = ui.alert().setMessage("正在收藏到 Bird…").setCancelable(false).show();
         Data db = Data.get(this);
-        String library = importLibrary;
-        Intent source = getIntent();
-        String title = Intake.plain(source.getCharSequenceExtra(Intent.EXTRA_SUBJECT));
-        if (title.isEmpty()) title = Intake.plain(source.getCharSequenceExtra(Intent.EXTRA_TITLE));
-        Object raw = source.getExtras() == null ? null : source.getExtras().get(Intent.EXTRA_TEXT);
-        String note = raw instanceof CharSequence ? raw.toString() : "";
-        String url = Intake.url(note);
-        if (url.isEmpty() && source.getData() != null && !"content".equals(source.getData().getScheme()))
-            url = Intake.url(source.getDataString());
-        String origin = resolveOrigin();
-        String fallbackMime = source.getType();
-        String finalTitle = streams.size() == 1 ? title : "";
-        String finalUrl = url;
-        String finalNote = note.length() > 8192 ? note.substring(0, 8192) : note;
+        String library = job.getStringExtra("library"), shareId = job.getStringExtra("id");
+        String title = streams.size() == 1 ? job.getStringExtra("title") : "";
+        String url = job.getStringExtra("url"), origin = job.getStringExtra("origin");
+        String note = job.getStringExtra("note"), fallbackMime = getIntent().getType();
         Data.IO.execute(() -> {
             int count = 0;
+            Set<String> imageHashes = new LinkedHashSet<>();
             String firstError = null;
             for (int i = 0; i < streams.size(); i++) {
                 String id = shareId + "-" + i;
                 try {
-                    if (db.find(library, "item", id) == null) {
-                        JSONObject item = Intake.file(db, streams.get(i), finalTitle, finalUrl, origin, finalNote, fallbackMime);
+                    JSONObject item = db.find(library, "item", id);
+                    if (item == null) {
+                        item = Intake.file(db, streams.get(i), title, url, origin, note, fallbackMime);
                         Data.set(item, "id", id);
                         db.save(library, "item", item);
                     }
+                    if (item.optString("mime").startsWith("image/")) imageHashes.add(item.optString("sha256"));
                     count++;
                 } catch (SecurityException error) {
                     if (firstError == null) firstError = "来源应用未授权读取文件，请保存到本机后导入";
@@ -98,7 +89,9 @@ public final class ShareActivity extends Activity {
                     int failed = streams.size() - saved;
                     message("已收藏 " + saved + " 项到 Bird" + (failed == 0 ? "" : "，失败 " + failed + " 项"));
                 } else message(errorText == null || errorText.isEmpty() ? "无法读取分享的文件" : errorText);
-                finish();
+                attachmentsFinished = true;
+                if (!imageHashes.isEmpty()) job.putStringArrayListExtra("attachmentHashes", new ArrayList<>(imageHashes));
+                continueCapture();
             });
         });
     }
@@ -126,7 +119,7 @@ public final class ShareActivity extends Activity {
             else startActivityForResult(GalleryCapture.permissionSettings(this), 42);
         }));
         ui.space(panel, 8);
-        panel.addView(ui.button("取消分享", Ui.MINT, Ui.TEXT, () -> { dialog.dismiss(); finish(); }));
+        panel.addView(ui.button(attachmentsFinished ? "跳过抓图" : "取消分享", Ui.MINT, Ui.TEXT, () -> { dialog.dismiss(); finish(); }));
         dialog.show();
     }
 
@@ -139,16 +132,18 @@ public final class ShareActivity extends Activity {
         Object raw = source.getExtras() == null ? null : source.getExtras().get(Intent.EXTRA_TEXT);
         String note = raw instanceof CharSequence ? raw.toString() : "";
         String url = Intake.url(note);
-        if (url.isEmpty() && source.getData() != null) url = Intake.url(source.getDataString());
+        if (url.isEmpty() && source.getData() != null && !"content".equals(source.getData().getScheme()))
+            url = Intake.url(source.getDataString());
+        boolean before = db.prefs.getBoolean("share_before", false), after = db.prefs.getBoolean("share_after", true);
         return new Intent(this, GalleryCapture.class).putExtra("id", Data.id()).putExtra("time", time)
                 .putExtra("library", db.active()).putExtra("title", title).putExtra("url", url)
                 .putExtra("note", note.length() > 8192 ? note.substring(0, 8192) : note)
                 .putExtra("origin", resolveOrigin())
-                .putExtra("before", db.prefs.getBoolean("share_before", false))
-                .putExtra("after", db.prefs.getBoolean("share_after", true))
+                .putExtra("before", before)
+                .putExtra("after", after)
                 .putExtra("beforeSeconds", GalleryCapture.seconds(db, "before"))
                 .putExtra("afterSeconds", GalleryCapture.seconds(db, "after"))
-                .putExtra("baseline", GalleryCapture.allowed(this) ? GalleryCapture.sameSecond(this, time) : null);
+                .putExtra("baseline", (before || after) && GalleryCapture.allowed(this) ? GalleryCapture.sameSecond(this, time) : null);
     }
 
     private void startJob() {
@@ -163,8 +158,7 @@ public final class ShareActivity extends Activity {
         super.onSaveInstanceState(state);
         state.putParcelable("job", job);
         state.putBoolean("requesting", requesting);
-        state.putString("shareId", shareId);
-        state.putString("importLibrary", importLibrary);
+        state.putBoolean("attachmentsFinished", attachmentsFinished);
     }
 
     @Override protected void onDestroy() {

@@ -23,7 +23,7 @@ public final class GalleryCapture extends Service {
     private final Runnable tick = this::runJobs;
     private static final class Job {
         final Intent info;
-        boolean beforeDone;
+        boolean beforeDone, beforeDuplicate;
         Job(Intent info) { this.info = info; }
     }
     static String permission() { return Build.VERSION.SDK_INT >= 33 ? Manifest.permission.READ_MEDIA_IMAGES : Manifest.permission.READ_EXTERNAL_STORAGE; }
@@ -100,15 +100,17 @@ public final class GalleryCapture extends Service {
         String id = info.getStringExtra("id"), library = info.getStringExtra("library");
         if (!job.beforeDone && info.getBooleanExtra("before", false)) {
             Uri before = match(info, secs - info.getIntExtra("beforeSeconds", 180), secs, false);
-            if (before != null) save(db, info, before, id + "-before");
+            if (before != null) job.beforeDuplicate = !save(db, info, before, id + "-before");
             job.beforeDone = true;
         }
         if (info.getBooleanExtra("after", false)) {
             if (db.find(library, "item", id + "-after") != null) return "已收藏分享后保存的图片";
             Uri after = match(info, secs, end / 1000, true);
-            if (after != null) { save(db, info, after, id + "-after"); return "已收藏分享后保存的图片"; }
+            if (after != null) return save(db, info, after, id + "-after") ? "已收藏分享后保存的图片"
+                    : "分享后匹配到的图片已随本次分享收藏";
             if (System.currentTimeMillis() < end) return null;
         }
+        if (job.beforeDuplicate) return "分享前匹配到的图片已随本次分享收藏";
         return db.find(library, "item", id + "-before") == null ? "时间窗口内没有匹配到图片" : "已收藏分享前最后保存的图片";
     }
     private Uri match(Intent info, long from, long to, boolean after) {
@@ -129,11 +131,13 @@ public final class GalleryCapture extends Service {
         }
         return null;
     }
-    private void save(Data db, Intent info, Uri file, String id) throws Exception {
+    private boolean save(Data db, Intent info, Uri file, String id) throws Exception {
         String library = info.getStringExtra("library");
-        if (db.find(library, "item", id) != null) return;
+        if (db.find(library, "item", id) != null) return true;
         JSONObject item = Intake.file(db, file, info.getStringExtra("title"), info.getStringExtra("url"),
                 info.getStringExtra("origin"), info.getStringExtra("note"), null);
+        List<String> attachments = info.getStringArrayListExtra("attachmentHashes");
+        if (attachments != null && attachments.contains(item.optString("sha256"))) return false;
         Data.set(item, "id", id);
         Data.set(item, "originalName", Intake.displayName(this, file));
         Data.set(item, "mediaRole", "图库原文件");
@@ -141,6 +145,7 @@ public final class GalleryCapture extends Service {
         db.changed();
         if (id.endsWith("-before") && info.getBooleanExtra("after", false)) main.post(() -> android.widget.Toast.makeText(this,
                 "已收藏分享前最后保存的图片", android.widget.Toast.LENGTH_SHORT).show());
+        return true;
     }
     @Override public void onDestroy() { destroyed = true; main.removeCallbacks(tick); super.onDestroy(); }
 }

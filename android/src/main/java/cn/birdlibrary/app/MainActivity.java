@@ -50,7 +50,7 @@ public final class MainActivity extends Activity {
     private FrameLayout previewHost, previewToolbar;
     private LinearLayout previewPanel;
     private TextView previewToggle;
-    private boolean previewFromTags, previewFromHelp, previewSaving;
+    private boolean previewFromTags, previewSaving;
     private int previewSettingsScroll;
     private ImageView backgroundLayer;
     private LinearLayout selectionBar;
@@ -64,7 +64,7 @@ public final class MainActivity extends Activity {
     private ScrollView drawerScroll;
     private String drawerSection = "";
     private boolean shuffle;
-    private boolean tagsPage, returnToTags, helpPage;
+    private boolean tagsPage, returnToTags;
     String tagManagerGroup = "";
     private TagManager tagManager;
     private GalleryMasonry masonry;
@@ -123,7 +123,6 @@ public final class MainActivity extends Activity {
             catch (JSONException ignored) {}
             anyFilters = state.getBoolean("anyFilters");
             tagsPage = state.getBoolean("tagsPage");
-            helpPage = state.getBoolean("helpPage");
             returnToTags = state.getBoolean("returnToTags");
             tagManagerGroup = state.getString("tagManagerGroup", "");
             pendingFile = state.getString("pendingFile");
@@ -149,7 +148,6 @@ public final class MainActivity extends Activity {
         state.putString("filters", filters.toString());
         state.putBoolean("anyFilters", anyFilters);
         state.putBoolean("tagsPage", tagsPage);
-        state.putBoolean("helpPage", helpPage);
         state.putBoolean("returnToTags", returnToTags);
         state.putString("tagManagerGroup", tagManagerGroup);
         state.putString("pendingFile", pendingFile);
@@ -226,7 +224,6 @@ public final class MainActivity extends Activity {
         page = new FrameLayout(this);
         pageHost.addView(page, new FrameLayout.LayoutParams(-1, -1));
         if (tagsPage) showTagManager();
-        else if (helpPage) HelpPage.show(this, page, () -> { helpPage = false; render(); });
         else assets();
         if (previous != null && android.animation.ValueAnimator.areAnimatorsEnabled()) {
             FrameLayout incoming = page;
@@ -541,7 +538,7 @@ public final class MainActivity extends Activity {
         }
         for (int target : new int[]{0, UNFILED, UNTAGGED}) drawerView(panel, target, counts[target]);
         panel.addView(ui.compact("标签管理", Integer.toString(organizer.tagEntries(Collections.emptyList()).size()), tagsPage,
-                () -> { if (!tagsPage) tagManagerGroup = ""; tagsPage = true; helpPage = false; returnToTags = false;
+                () -> { if (!tagsPage) tagManagerGroup = ""; tagsPage = true; returnToTags = false;
                     render(); }, null));
         if (!canvasPicker) {
             drawerView(panel, TRASH, counts[TRASH]);
@@ -585,7 +582,8 @@ public final class MainActivity extends Activity {
         menuRow(panel, "素材范围", VIEWS[view], VIEWS, this::showView);
         row(panel, "导入素材", "", this::addOptions);
         row(panel, "Eagle 互导", "", () -> showDrawer("exchange"));
-        row(panel, "使用说明", "", () -> { helpPage = true; tagsPage = false; returnToTags = false; render(); });
+        row(panel, "使用说明", "", () -> HelpPage.show(this));
+        row(panel, "更新日志", "", () -> HelpPage.showNotes(this));
         row(panel, "设置", "", () -> showDrawer("settings"));
     }
     private void row(LinearLayout panel, String title, String value, Runnable action) {
@@ -633,9 +631,8 @@ public final class MainActivity extends Activity {
         displayGallery();
     }
     void displayGallery() {
-        boolean switchPage = tagsPage || helpPage;
+        boolean switchPage = tagsPage;
         tagsPage = false;
-        helpPage = false;
         if (switchPage || masonry == null) render();
         else {
             syncSearch();
@@ -659,8 +656,8 @@ public final class MainActivity extends Activity {
     }
     @Override public void onBackPressed() {
         if (previewHost != null) { if (!previewSaving) closePreview(); return; }
-        if (canvasPicker && (tagsPage || helpPage || returnToTags)) {
-            if (tagsPage || helpPage) { tagsPage = false; helpPage = false; render(); }
+        if (canvasPicker && (tagsPage || returnToTags)) {
+            if (tagsPage) { tagsPage = false; render(); }
             else { resetScope(); returnToTags = false; tagsPage = true; render(); }
             return;
         }
@@ -668,7 +665,7 @@ public final class MainActivity extends Activity {
         if (organizer.clearFolderSelection()) return;
         if (tagManager != null && tagManager.clearSelection()) return;
         if (editingSelection || !selected.isEmpty()) { clearSelection(); }
-        else if (tagsPage || helpPage) { tagsPage = false; helpPage = false; render(); }
+        else if (tagsPage) { tagsPage = false; render(); }
         else if (returnToTags) { resetScope(); returnToTags = false; tagsPage = true; render(); }
         else if (shuffle) { shuffle = false; db.prefs.edit().putBoolean("shuffle_mode", false).apply(); updateGrid(); }
         else if (!folder.isEmpty() || !tag.isEmpty() || !smart.isEmpty() || view != 0 || !query.isEmpty()) {
@@ -1209,7 +1206,7 @@ public final class MainActivity extends Activity {
         }));
         ui.separator(panel);
         section(panel, "分享抓图");
-        TextView captureHelp = ui.text("分享图片会直接收藏。分享网页或文字时，Bird 可以抓取你在分享前后下载或截图保存到相册的图片。", 13, Ui.SUB, false);
+        TextView captureHelp = ui.text("通过系统分享或「用其他应用打开」发送到 Bird 时，附件会直接收藏。开启下方开关后，Bird 也会抓取分享前后下载或截图保存到相册的图片。", 13, Ui.SUB, false);
         captureHelp.setPadding(ui.dp(7), ui.dp(2), ui.dp(7), ui.dp(5));
         panel.addView(captureHelp);
         shareWindow(panel, "before", "分享前抓取最后保存的图片");
@@ -1264,9 +1261,8 @@ public final class MainActivity extends Activity {
         previewSettingsScroll = drawerScroll == null ? 0 : drawerScroll.getScrollY();
         closeDrawer();
         previewFromTags = tagsPage;
-        previewFromHelp = helpPage;
-        if (tagsPage || helpPage) {
-            tagsPage = helpPage = false;
+        if (tagsPage) {
+            tagsPage = false;
             render();
         }
         previewHost = new FrameLayout(this);
@@ -1327,8 +1323,7 @@ public final class MainActivity extends Activity {
         handle.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
         if (addButton != null) addButton.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
         tagsPage = previewFromTags;
-        helpPage = previewFromHelp;
-        if (tagsPage || helpPage) render();
+        if (tagsPage) render();
         else {
             applyAppearance();
             updateGrid();
