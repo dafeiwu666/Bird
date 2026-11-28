@@ -12,6 +12,7 @@ import java.util.*;
 public final class ShareActivity extends Activity {
     private Intent job;
     private boolean requesting, attachmentsFinished;
+    private String packResult;
     private AlertDialog progress;
 
     @Override protected void onCreate(Bundle state) {
@@ -33,7 +34,9 @@ public final class ShareActivity extends Activity {
         if (job == null) job = buildJob();
         requesting = state != null && state.getBoolean("requesting");
         attachmentsFinished = state != null && state.getBoolean("attachmentsFinished");
-        if (!streams.isEmpty() && !attachmentsFinished) importStreams(streams);
+        packResult = state == null ? null : state.getString("packResult");
+        if (packResult != null) showPackResult();
+        else if (!streams.isEmpty() && !attachmentsFinished) importStreams(streams);
         else continueCapture();
     }
 
@@ -54,7 +57,7 @@ public final class ShareActivity extends Activity {
 
     private void importStreams(List<Uri> streams) {
         Ui ui = new Ui(this);
-        progress = ui.alert().setMessage("正在收藏到 Bird…").setCancelable(false).show();
+        progress = ui.alert().setMessage("正在处理分享内容…").setCancelable(false).show();
         Data db = Data.get(this);
         String library = job.getStringExtra("library"), shareId = job.getStringExtra("id");
         String title = streams.size() == 1 ? job.getStringExtra("title") : "";
@@ -62,14 +65,31 @@ public final class ShareActivity extends Activity {
         String note = job.getStringExtra("note"), fallbackMime = getIntent().getType();
         Data.IO.execute(() -> {
             int count = 0;
+            boolean importedPack = false;
+            List<String> packReports = new ArrayList<>();
             String attachmentHash = "";
             String firstError = null;
             for (int i = 0; i < streams.size(); i++) {
+                Uri source = streams.get(i);
                 String id = shareId + "-" + i;
                 try {
+                    String name = Intake.displayName(this, source);
+                    if (Transfer.isSharedPack(db, source, name, fallbackMime)) {
+                        String report;
+                        try {
+                            report = Transfer.read(db, library, source, false);
+                            importedPack = true;
+                        } catch (SecurityException error) {
+                            report = "导入失败：来源应用未授权读取交换包";
+                        } catch (Exception error) {
+                            report = "导入失败：" + (error.getMessage() == null ? "无法读取交换包" : error.getMessage());
+                        }
+                        packReports.add(name + "\n" + report);
+                        continue;
+                    }
                     JSONObject item = db.find(library, "item", id);
                     if (item == null) {
-                        item = Intake.file(db, streams.get(i), title, url, origin, note, fallbackMime);
+                        item = Intake.file(db, source, title, url, origin, note, fallbackMime);
                         Data.set(item, "id", id);
                         db.save(library, "item", item);
                     }
@@ -81,21 +101,32 @@ public final class ShareActivity extends Activity {
                     if (firstError == null) firstError = error.getMessage();
                 }
             }
-            if (count > 0) db.changed();
-            int saved = count;
-            String errorText = firstError, originalHash = attachmentHash;
+            if (count > 0 || importedPack) db.changed();
+            int failed = streams.size() - count - packReports.size();
+            String fileReport = count > 0 ? "已收藏 " + count + " 项到 Bird" + (failed == 0 ? "" : "，失败 " + failed + " 项")
+                    : firstError == null || firstError.isEmpty() ? "无法读取分享的文件" : firstError;
+            String exchangeReport = packReports.isEmpty() ? null : String.join("\n\n", packReports)
+                    + (packReports.size() == streams.size() ? "" : "\n\n" + fileReport);
+            String originalHash = attachmentHash;
             runOnUiThread(() -> {
                 if (isDestroyed() || isFinishing()) return;
                 if (progress != null && progress.isShowing()) progress.dismiss();
-                if (saved > 0) {
-                    int failed = streams.size() - saved;
-                    message("已收藏 " + saved + " 项到 Bird" + (failed == 0 ? "" : "，失败 " + failed + " 项"));
-                } else message(errorText == null || errorText.isEmpty() ? "无法读取分享的文件" : errorText);
                 attachmentsFinished = true;
+                if (exchangeReport != null) {
+                    packResult = exchangeReport;
+                    showPackResult();
+                    return;
+                }
+                message(fileReport);
                 if (!originalHash.isEmpty()) job.putExtra("attachmentSha256", originalHash);
                 continueCapture();
             });
         });
+    }
+
+    private void showPackResult() {
+        progress = new Ui(this).alert().setTitle("Eagle / Bird 交换包导入结果").setMessage(packResult)
+                .setPositiveButton("完成", (dialog, button) -> finish()).setOnCancelListener(dialog -> finish()).show();
     }
 
     private String resolveOrigin() {
@@ -161,6 +192,7 @@ public final class ShareActivity extends Activity {
         state.putParcelable("job", job);
         state.putBoolean("requesting", requesting);
         state.putBoolean("attachmentsFinished", attachmentsFinished);
+        state.putString("packResult", packResult);
     }
 
     @Override protected void onDestroy() {

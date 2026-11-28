@@ -1,5 +1,6 @@
 package cn.birdlibrary.app;
 
+import android.content.ContentResolver;
 import android.net.Uri;
 import org.json.*;
 import java.io.*;
@@ -92,6 +93,37 @@ final class Transfer {
         }
         return records;
     }
+    static boolean isSharedPack(Data db, Uri source, String name, String intentMime) {
+        if (!ContentResolver.SCHEME_CONTENT.equals(source.getScheme())) return false;
+        String extension = Data.extension(name);
+        String last = source.getLastPathSegment();
+        if (FORMAT.equals(extension) || (last != null && FORMAT.equals(Data.extension(last)))) return true;
+        ContentResolver resolver = db.context.getContentResolver();
+        String mime = resolver.getType(source);
+        if (!extension.isEmpty() && !"zip".equals(extension) && !"bin".equals(extension)
+                && !archiveMime(mime == null ? intentMime : mime)) return false;
+
+        // Bird and Eagle write the manifest first, so an unnamed pack needs only a prefix read.
+        try (InputStream raw = resolver.openInputStream(source)) {
+            if (raw == null) return false;
+            try (ZipInputStream zip = new ZipInputStream(new BufferedInputStream(raw))) {
+                ZipEntry first = zip.getNextEntry();
+                if (first == null || !"manifest.json".equals(first.getName()) || first.getSize() > MAX_JSON) return false;
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                Data.copy(zip, bytes, MAX_JSON, null);
+                JSONObject manifest = new JSONObject(new String(bytes.toByteArray(), StandardCharsets.UTF_8));
+                return FORMAT.equals(manifest.optString("format"));
+            }
+        } catch (IOException | JSONException error) {
+            return false;
+        }
+    }
+
+    private static boolean archiveMime(String mime) {
+        return "application/zip".equals(mime) || "application/x-zip-compressed".equals(mime)
+                || "application/octet-stream".equals(mime);
+    }
+
     static String read(Data db, String library, Uri source, boolean update) throws Exception {
         File staged = File.createTempFile("birdpack-", ".zip", db.context.getCacheDir());
         try {
