@@ -283,13 +283,46 @@ final class Data extends SQLiteOpenHelper {
     }
     void replaceAsset(String library, JSONObject item, JSONObject incoming) {
         File prior = file(item);
+        copyAssetFields(item, incoming);
+        set(item, "modified", System.currentTimeMillis());
+        save(library, "item", item);
+        removeUnused(prior);
+    }
+    boolean replaceSharedAsset(String library, String id, String expected, JSONObject incoming) {
+        SQLiteDatabase db = getWritableDatabase();
+        File prior;
+        db.beginTransaction();
+        try {
+            JSONObject item = find(library, "item", id);
+            if (item == null || item.optBoolean("trashed") || !expected.equals(item.optString("sha256"))) return false;
+            prior = file(item);
+            copyAssetFields(item, incoming);
+            set(item, "modified", System.currentTimeMillis());
+            put(db, library, "item", item);
+            db.setTransactionSuccessful();
+        } finally { db.endTransaction(); }
+        removeUnused(prior);
+        return true;
+    }
+    void saveItemDetails(String library, List<JSONObject> items) {
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            for (JSONObject item : items) {
+                JSONObject current = find(library, "item", item.optString("id"));
+                if (current == null) continue;
+                copyAssetFields(item, current);
+                set(item, "modified", System.currentTimeMillis());
+                put(db, library, "item", item);
+            }
+            db.setTransactionSuccessful();
+        } finally { db.endTransaction(); }
+    }
+    private static void copyAssetFields(JSONObject item, JSONObject incoming) {
         for (String field : new String[]{"ext","mime","sha256","size","width","height","duration","palette","visualHash"}) {
             item.remove(field);
             if (incoming.has(field)) set(item, field, incoming.opt(field));
         }
-        set(item, "modified", System.currentTimeMillis());
-        save(library, "item", item);
-        removeUnused(prior);
     }
     void removeUnused(File asset) {
         if (asset == null) return;

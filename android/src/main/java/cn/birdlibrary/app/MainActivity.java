@@ -1022,8 +1022,7 @@ public final class MainActivity extends Activity {
         ui.toast(state ? "已移到回收站" : "已恢复");
     }
     void saveItems(List<JSONObject> items) {
-        for (JSONObject item : items) Data.set(item, "modified", System.currentTimeMillis());
-        db.batch(library, Collections.singletonMap("item", items));
+        db.saveItemDetails(library, items);
         refresh();
     }
     private void libraries() {
@@ -1206,7 +1205,7 @@ public final class MainActivity extends Activity {
         }));
         ui.separator(panel);
         section(panel, "分享抓图");
-        TextView captureHelp = ui.text("通过系统分享或「用其他应用打开」发送到 Bird 时，附件会直接收藏。开启下方开关后，Bird 也会抓取分享前后下载或截图保存到相册的图片。", 13, Ui.SUB, false);
+        TextView captureHelp = ui.text("发送单个附件时会先收藏原件。开启抓图后，匹配到的照片会替换原件并保留素材信息。两项都开时优先使用分享后的图片，未匹配到才使用分享前的图片。", 13, Ui.SUB, false);
         captureHelp.setPadding(ui.dp(7), ui.dp(2), ui.dp(7), ui.dp(5));
         panel.addView(captureHelp);
         shareWindow(panel, "before", "分享前抓取最后保存的图片");

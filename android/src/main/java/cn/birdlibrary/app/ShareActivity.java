@@ -41,6 +41,8 @@ public final class ShareActivity extends Activity {
         if (!job.getBooleanExtra("before", false) && !job.getBooleanExtra("after", false)) {
             if (!attachmentsFinished) message("两个图库匹配窗口均已关闭");
             finish();
+        } else if (attachmentsFinished && !job.hasExtra("attachmentSha256")) {
+            finish();
         } else if (GalleryCapture.allowed(this)) startJob();
         else if (!requesting) permissionPrompt();
     }
@@ -60,7 +62,7 @@ public final class ShareActivity extends Activity {
         String note = job.getStringExtra("note"), fallbackMime = getIntent().getType();
         Data.IO.execute(() -> {
             int count = 0;
-            Set<String> imageHashes = new LinkedHashSet<>();
+            String attachmentHash = "";
             String firstError = null;
             for (int i = 0; i < streams.size(); i++) {
                 String id = shareId + "-" + i;
@@ -71,7 +73,7 @@ public final class ShareActivity extends Activity {
                         Data.set(item, "id", id);
                         db.save(library, "item", item);
                     }
-                    if (item.optString("mime").startsWith("image/")) imageHashes.add(item.optString("sha256"));
+                    if (streams.size() == 1) attachmentHash = item.optString("sha256");
                     count++;
                 } catch (SecurityException error) {
                     if (firstError == null) firstError = "来源应用未授权读取文件，请保存到本机后导入";
@@ -81,7 +83,7 @@ public final class ShareActivity extends Activity {
             }
             if (count > 0) db.changed();
             int saved = count;
-            String errorText = firstError;
+            String errorText = firstError, originalHash = attachmentHash;
             runOnUiThread(() -> {
                 if (isDestroyed() || isFinishing()) return;
                 if (progress != null && progress.isShowing()) progress.dismiss();
@@ -90,7 +92,7 @@ public final class ShareActivity extends Activity {
                     message("已收藏 " + saved + " 项到 Bird" + (failed == 0 ? "" : "，失败 " + failed + " 项"));
                 } else message(errorText == null || errorText.isEmpty() ? "无法读取分享的文件" : errorText);
                 attachmentsFinished = true;
-                if (!imageHashes.isEmpty()) job.putStringArrayListExtra("attachmentHashes", new ArrayList<>(imageHashes));
+                if (!originalHash.isEmpty()) job.putExtra("attachmentSha256", originalHash);
                 continueCapture();
             });
         });
