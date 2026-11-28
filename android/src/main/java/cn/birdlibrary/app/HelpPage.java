@@ -4,8 +4,6 @@ import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.net.Uri;
-import org.json.JSONArray;
-import org.json.JSONException;
 import org.json.JSONObject;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -14,9 +12,7 @@ import android.widget.TextView;
 final class HelpPage {
     static void showNotes(MainActivity activity) {
         LinearLayout body = panel(activity.ui);
-        JSONArray cached;
-        try { cached = new JSONArray(activity.db.prefs.getString("release_notes_cache", "[]")); }
-        catch (JSONException ignored) { cached = new JSONArray(); }
+        JSONObject cached = ReleaseUpdates.cachedNotes(activity);
         renderNotes(activity, body, cached, "正在读取 GitHub Release…");
         AlertDialog dialog = activity.ui.alert()
                 .setTitle("更新日志")
@@ -25,25 +21,23 @@ final class HelpPage {
                     try { activity.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(ReleaseUpdates.notesUrl()))); }
                     catch (ActivityNotFoundException error) { activity.ui.toast("无法打开浏览器"); }
                 }).show();
-        JSONArray previous = cached;
         ReleaseUpdates.loadNotes(activity, notes -> {
             if (!dialog.isShowing()) return;
-            if (notes == null) renderNotes(activity, body, previous, "暂时无法读取 GitHub，显示已缓存的记录");
+            if (notes == null) renderNotes(activity, body, cached, "暂时无法读取 GitHub");
             else renderNotes(activity, body, notes, "");
         });
     }
 
-    private static void renderNotes(MainActivity activity, LinearLayout body, JSONArray notes, String status) {
+    private static void renderNotes(MainActivity activity, LinearLayout body, JSONObject release, String status) {
         body.removeAllViews();
         if (!status.isEmpty()) body.addView(activity.ui.text(status, 13, Ui.SUB, false));
-        for (int i = 0; i < notes.length(); i++) {
-            JSONObject release = notes.optJSONObject(i);
-            if (release == null) continue;
-            String title = release.optString("title").trim();
+        String tag = release.optString("tag_name");
+        if (!tag.isEmpty()) {
+            String title = release.optString("name").trim();
             String details = release.optString("body").trim()
                     .replaceAll("(?m)^\\s{0,3}#{1,6}[ \\t]+", "")
                     .replaceAll("(?m)^([ \\t]*)[-*] ", "$1• ");
-            entry(activity, body, title.isEmpty() ? "Bird " + release.optString("version") : title,
+            entry(activity, body, title.isEmpty() ? "Bird " + tag.replaceFirst("^v", "") : title,
                     details.isEmpty() ? "该版本没有填写更新说明。" : details);
         }
         if (body.getChildCount() == (status.isEmpty() ? 0 : 1)) {

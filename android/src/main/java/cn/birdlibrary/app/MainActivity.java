@@ -1223,8 +1223,21 @@ public final class MainActivity extends Activity {
         row(panel, "检查更新", "从 GitHub Releases 检查", () -> ReleaseUpdates.check(this));
     }
     private void exchange(LinearLayout panel) {
+        section(panel, "下载电脑端 Eagle 插件");
+        row(panel, "从 Eagle 插件中心下载安装", "桌面 Eagle", () ->
+                ui.alert().setTitle("从 Eagle 插件中心安装")
+                        .setMessage("在电脑的 Eagle 插件中心搜索 bird-eagle手机电脑互导。插件上架后可直接安装。")
+                        .setNegativeButton("关闭", null)
+                        .setPositiveButton("打开插件中心", (d, n) -> openPluginPage("https://community-cn.eagle.cool/plugins")).show());
+        row(panel, "从 GitHub 下载", "安装包和源码", () ->
+                openPluginPage("https://github.com/dafeiwu666/eagle-bird-desktop/releases"));
+        ui.separator(panel);
         row(panel, "导入交换包", "Bird / Eagle .birdpack", this::importPack);
         row(panel, "导出交换包", "导出当前库", () -> exportPack(null));
+    }
+    private void openPluginPage(String url) {
+        try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); }
+        catch (ActivityNotFoundException error) { ui.toast("无法打开浏览器"); }
     }
     private void appearanceScale(LinearLayout panel, String label, String key, int min, int max) {
         row(panel, label, appearance.percent(key) + "%", () -> {

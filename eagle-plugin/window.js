@@ -6,7 +6,7 @@ eagle.onPluginCreate(plugin => {
   try {
     start(plugin.path);
   } catch (error) {
-    library.textContent = 'Bird 互导无法启动';
+    library.textContent = 'bird-eagle手机电脑互导无法启动';
     status.textContent = error.message;
   }
 });

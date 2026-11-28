@@ -1,9 +1,9 @@
 {
-  "id": "BIRDXFER2026V1",
-  "version": "1.1.0",
+  "id": "6ffe2b92-4e78-42d3-bc18-fd880b9e9a99",
+  "version": "1.1.1",
   "platform": "all",
   "arch": "all",
-  "name": "Bird 互导",
+  "name": "bird-eagle手机电脑互导",
   "logo": "/logo.png",
   "keywords": ["Bird", "Android", "Import", "Export"],
   "devTools": false,

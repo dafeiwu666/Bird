@@ -9,7 +9,7 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.provider.Settings;
-import android.util.Xml;
+import android.text.Html;
 import java.io.*;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
@@ -17,13 +17,12 @@ import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import org.json.JSONArray;
 import org.json.JSONObject;
 import org.json.JSONException;
-import org.xmlpull.v1.XmlPullParser;
-import org.xmlpull.v1.XmlPullParserException;
 
 final class ReleaseUpdates {
     private static final String REPO = "dafeiwu666/eagle-bird";
@@ -36,42 +35,35 @@ final class ReleaseUpdates {
         try { return context.getPackageManager().getPackageInfo(context.getPackageName(), PackageManager.GET_SIGNING_CERTIFICATES); }
         catch (PackageManager.NameNotFoundException error) { throw new IllegalStateException(error); }
     }
-    static String notesUrl() { return RELEASES; }
+    static String notesUrl() { return RELEASES + "latest"; }
 
-    static void loadNotes(MainActivity activity, java.util.function.Consumer<JSONArray> result) {
+    private static final String NOTES_CACHE = "latest_release_notes";
+
+    static JSONObject cachedNotes(MainActivity activity) {
+        try { return new JSONObject(activity.db.prefs.getString(NOTES_CACHE, "{}")); }
+        catch (JSONException ignored) { return new JSONObject(); }
+    }
+
+    static void loadNotes(MainActivity activity, java.util.function.Consumer<JSONObject> result) {
         NETWORK.execute(() -> {
-            JSONArray notes = null;
+            JSONObject notes = null;
             try {
-                notes = fetchNotes();
-                activity.db.prefs.edit().putString("release_notes_cache", notes.toString()).apply();
-            } catch (IOException | JSONException ignored) {}
-            JSONArray loaded = notes;
+                JSONObject release = latestRelease(true);
+                cacheNotes(activity, release);
+                notes = release;
+            }
+            catch (IOException ignored) {}
+            JSONObject loaded = notes;
             activity.runOnUiThread(() -> {
                 if (!activity.isFinishing() && !activity.isDestroyed()) result.accept(loaded);
             });
         });
     }
 
-    private static JSONArray fetchNotes() throws IOException, JSONException {
-        HttpURLConnection connection = open(new URL(RELEASE_API + "?per_page=20"));
-        try {
-            connection.setRequestProperty("Accept", "application/vnd.github+json");
-            if (connection.getResponseCode() != 200) throw new IOException("无法读取 GitHub 更新日志");
-            try (InputStream input = connection.getInputStream()) {
-                ByteArrayOutputStream response = new ByteArrayOutputStream();
-                copy(input, response, 4 * 1024 * 1024);
-                JSONArray releases = new JSONArray(response.toString(StandardCharsets.UTF_8.name()));
-                JSONArray notes = new JSONArray();
-                for (int i = 0; i < releases.length(); i++) {
-                    JSONObject release = releases.optJSONObject(i);
-                    if (release == null || release.optBoolean("draft") || release.optBoolean("prerelease")) continue;
-                    String tag = release.optString("tag_name");
-                    if (releaseTag(tag)) notes.put(Data.obj("version", tag.replaceFirst("^v", ""),
-                            "title", release.optString("name"), "body", release.optString("body", "")));
-                }
-                return notes;
-            }
-        } finally { connection.disconnect(); }
+    private static void cacheNotes(MainActivity activity, JSONObject release) {
+        activity.db.prefs.edit().putString(NOTES_CACHE, Data.obj("tag_name", release.optString("tag_name"),
+                "name", release.optString("name", ""), "body", release.optString("body", "")).toString())
+                .remove("release_notes_cache").apply();
     }
 
     static File cached(Context context) { return new File(context.getCacheDir(), "bird-update.apk"); }
@@ -84,7 +76,8 @@ final class ReleaseUpdates {
         AlertDialog progress = automatic ? null : busy(activity, "正在检查 GitHub 发行版…");
         NETWORK.execute(() -> {
             try {
-                JSONObject release = latestRelease();
+                JSONObject release = latestRelease(false);
+                if (release.has("body")) cacheNotes(activity, release);
                 String tag = release.optString("tag_name");
                 String version = tag.replaceFirst("^v", "");
                 boolean newer = compare(version, current) > 0;
@@ -176,21 +169,55 @@ final class ReleaseUpdates {
         message(activity, "无法打开系统安装界面", "可通过 GitHub Releases 下载 APK。");
     }
 
-    private static JSONObject latestRelease() throws IOException {
+    private static JSONObject latestRelease(boolean requireNotes) throws IOException {
         try {
             return apiRelease();
         } catch (IOException apiError) {
-            try { return Data.obj("tag_name", redirectTag()); }
-            catch (IOException redirectError) {
-                try { return Data.obj("tag_name", feedTag()); }
-                catch (IOException feedError) {
-                    apiError.addSuppressed(redirectError);
-                    apiError.addSuppressed(feedError);
-                    throw apiError;
+            try {
+                String tag = redirectTag();
+                try { return pageRelease(tag); }
+                catch (IOException pageError) {
+                    if (!requireNotes) return Data.obj("tag_name", tag);
+                    throw pageError;
                 }
+            } catch (IOException fallbackError) {
+                apiError.addSuppressed(fallbackError);
+                throw apiError;
             }
         }
     }
+
+    private static JSONObject pageRelease(String tag) throws IOException {
+        HttpURLConnection connection = open(new URL(RELEASES + "tag/" + tag));
+        try {
+            if (connection.getResponseCode() != 200) throw new IOException("无法读取 GitHub 发布页");
+            try (InputStream input = connection.getInputStream()) {
+                ByteArrayOutputStream response = new ByteArrayOutputStream();
+                copy(input, response, 4 * 1024 * 1024);
+                String html = response.toString(StandardCharsets.UTF_8.name());
+                String body = extractReleaseBody(html);
+                String notes = Html.fromHtml(body, Html.FROM_HTML_MODE_COMPACT).toString().trim();
+                return Data.obj("tag_name", tag, "body", notes);
+            }
+        } finally { connection.disconnect(); }
+    }
+
+    private static String extractReleaseBody(String html) throws IOException {
+        Pattern container = Pattern.compile("(?i)<div\\b[^>]*\\bdata-test-selector=[\"']body-content[\"'][^>]*>");
+        Matcher body = container.matcher(html);
+        if (body.find()) {
+            Matcher divs = Pattern.compile("(?i)</?div\\b[^>]*>").matcher(html);
+            divs.region(body.end(), html.length());
+            int depth = 1;
+            while (divs.find()) {
+                if (html.charAt(divs.start() + 1) == '/') {
+                    if (--depth == 0) return html.substring(body.end(), divs.start());
+                } else depth++;
+            }
+        }
+        throw new IOException("GitHub 发布页没有可读取的更新说明");
+    }
+
     private static JSONObject apiRelease() throws IOException {
         HttpURLConnection connection = open(new URL(RELEASE_API + "/latest"));
         try {
@@ -225,39 +252,6 @@ final class ReleaseUpdates {
                 if (tag != null) return tag;
             }
             throw new IOException("无法从 GitHub 读取正式发行版（HTTP " + status + "）。");
-        } finally { connection.disconnect(); }
-    }
-    private static String feedTag() throws IOException {
-        URL feed = new URL(RELEASES.substring(0, RELEASES.length() - 1) + ".atom");
-        HttpURLConnection connection = open(feed);
-        try {
-            int status = connection.getResponseCode();
-            if (status != 200) throw new IOException("GitHub 发行版订阅源返回 HTTP " + status + "。");
-            try (InputStream input = connection.getInputStream()) {
-                ByteArrayOutputStream body = new ByteArrayOutputStream();
-                copy(input, body, 512 * 1024);
-                XmlPullParser xml = Xml.newPullParser();
-                xml.setInput(new ByteArrayInputStream(body.toByteArray()), "UTF-8");
-                int entryDepth = -1;
-                for (int event = xml.next(); event != XmlPullParser.END_DOCUMENT; event = xml.next()) {
-                    if (event == XmlPullParser.START_TAG && "entry".equals(xml.getName())) {
-                        entryDepth = xml.getDepth();
-                    } else if (event == XmlPullParser.END_TAG && xml.getDepth() == entryDepth) {
-                        entryDepth = -1;
-                    } else if (event == XmlPullParser.START_TAG && entryDepth > 0
-                            && xml.getDepth() == entryDepth + 1 && "link".equals(xml.getName())
-                            && "alternate".equals(xml.getAttributeValue(null, "rel"))) {
-                        String target = xml.getAttributeValue(null, "href");
-                        if (target != null) {
-                            String tag = tagFromLink(new URL(feed, target));
-                            if (tag != null) return tag;
-                        }
-                    }
-                }
-            } catch (XmlPullParserException error) {
-                throw new IOException("GitHub 发行版订阅源格式无效。", error);
-            }
-            throw new IOException("GitHub 发行版订阅源中没有可用版本。");
         } finally { connection.disconnect(); }
     }
     private static String tagFromLink(URL target) {
