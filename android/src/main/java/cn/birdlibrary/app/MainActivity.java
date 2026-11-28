@@ -240,6 +240,8 @@ public final class MainActivity extends Activity {
         root.requestFocus();
         updateOpenDrawer();
     }
+    private static final int FLOATING_BUTTON_SIZE = 51;
+
     private void mountHandle() {
         FrameLayout toggle = new FrameLayout(this);
         handle = toggle;
@@ -247,9 +249,9 @@ public final class MainActivity extends Activity {
         toggle.setContentDescription("打开工具栏");
         toggle.setFocusable(true);
         toggle.setOnClickListener(v -> { if (drawer != null && drawer.isShowing()) closeDrawer(); else showDrawer(""); });
-        FrameLayout.LayoutParams icon = new FrameLayout.LayoutParams(ui.dp(21), ui.dp(21), Gravity.CENTER);
-        toggle.addView(new Mark(this, "sliders", ui.color(Ui.ACCENT)), icon);
-        FrameLayout.LayoutParams position = new FrameLayout.LayoutParams(ui.dp(45), ui.dp(45), Gravity.TOP | Gravity.LEFT);
+        FrameLayout.LayoutParams icon = new FrameLayout.LayoutParams(ui.dp(24), ui.dp(24), Gravity.CENTER);
+        toggle.addView(new Mark(this, "sliders", ui.color(Ui.TEXT)), icon);
+        FrameLayout.LayoutParams position = new FrameLayout.LayoutParams(ui.dp(FLOATING_BUTTON_SIZE), ui.dp(FLOATING_BUTTON_SIZE), Gravity.TOP | Gravity.LEFT);
         content.addView(toggle, position);
         content.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> placeHandle());
         toggle.setOnTouchListener(new View.OnTouchListener() {
@@ -279,7 +281,7 @@ public final class MainActivity extends Activity {
         });
     }
     private Rect handleLimits() {
-        int size = ui.dp(45), edge = ui.dp(8);
+        int size = ui.dp(FLOATING_BUTTON_SIZE), edge = ui.dp(8);
         int left = safe.left + edge;
         int top = safe.top + edge + (searchBar == null ? 0 : ui.dp(48));
         return new Rect(left, top, Math.max(left, content.getWidth() - safe.right - edge - size),
@@ -290,7 +292,7 @@ public final class MainActivity extends Activity {
         x = clamp(x, limits.left, limits.right);
         y = clamp(y, limits.top, limits.bottom);
         if (addButton != null) {
-            int size = ui.dp(45), gap = ui.dp(6);
+            int size = ui.dp(FLOATING_BUTTON_SIZE), gap = ui.dp(6);
             float left = content.getWidth() - safe.right - ui.dp(65);
             float top = content.getHeight() - safe.bottom - ui.dp(126);
             float allowedX = left - gap - size, allowedY = top - gap - size;
@@ -313,7 +315,7 @@ public final class MainActivity extends Activity {
         root.setBackgroundColor(appearance.background());
         appearance.bind(backgroundLayer);
         int toolbarOpacity = appearance.percent(Appearance.TOOLBAR_OPACITY);
-        handle.setBackground(ui.bgAlpha(Ui.MINT, 24, Ui.LINE, toolbarOpacity));
+        handle.setBackground(ui.bgAlpha(Ui.MINT, 26, Ui.LINE, toolbarOpacity));
         if (addButton != null) addButton.setBackground(ui.bgAlpha(Ui.MINT, 26, Ui.LINE, toolbarOpacity));
         if (searchBar != null) searchBar.setBackground(ui.bgAlpha(Ui.PAPER, 14, Ui.LINE,
                 appearance.percent(Appearance.SEARCH_OPACITY)));
@@ -328,7 +330,7 @@ public final class MainActivity extends Activity {
         button.setContentDescription("导入素材");
         button.setElevation(ui.dp(9));
         addButton = button;
-        content.addView(button, new FrameLayout.LayoutParams(ui.dp(51), ui.dp(51), Gravity.BOTTOM | Gravity.RIGHT));
+        content.addView(button, new FrameLayout.LayoutParams(ui.dp(FLOATING_BUTTON_SIZE), ui.dp(FLOATING_BUTTON_SIZE), Gravity.BOTTOM | Gravity.RIGHT));
         FrameLayout brush = new FrameLayout(this);
         brush.setFocusable(true);
         brush.setElevation(ui.dp(9));
@@ -337,7 +339,7 @@ public final class MainActivity extends Activity {
         brush.addView(new Mark(this, "brush", ui.color(Ui.TEXT)),
                 new FrameLayout.LayoutParams(ui.dp(24), ui.dp(24), Gravity.CENTER));
         editorButton = brush;
-        content.addView(brush, new FrameLayout.LayoutParams(ui.dp(51), ui.dp(51), Gravity.BOTTOM | Gravity.RIGHT));
+        content.addView(brush, new FrameLayout.LayoutParams(ui.dp(FLOATING_BUTTON_SIZE), ui.dp(FLOATING_BUTTON_SIZE), Gravity.BOTTOM | Gravity.RIGHT));
         placeAddButton();
     }
     private void placeAddButton() {
