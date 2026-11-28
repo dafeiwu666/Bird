@@ -175,10 +175,15 @@ final class Data extends SQLiteOpenHelper {
         for (int n; (n = input.read(buffer)) != -1;) {
             total += n;
             if (total > limit) throw new IOException("文件超过大小限制");
-            output.write(buffer, 0, n);
+            if (output != null) output.write(buffer, 0, n);
             if (digest != null) digest.update(buffer, 0, n);
         }
         return total;
+    }
+    static String hex(byte[] bytes) {
+        StringBuilder text = new StringBuilder(bytes.length * 2);
+        for (byte value : bytes) text.append(String.format(Locale.ROOT, "%02x", value & 255));
+        return text.toString();
     }
     void ingest(InputStream input, JSONObject item, String digestExpected) throws Exception {
         File temp = File.createTempFile("bird-", ".tmp", files);
@@ -188,9 +193,7 @@ final class Data extends SQLiteOpenHelper {
             try (OutputStream output = new BufferedOutputStream(new FileOutputStream(temp))) {
                 size = copy(input, output, MAX_FILE, digest);
             }
-            StringBuilder hex = new StringBuilder();
-            for (byte b : digest.digest()) hex.append(String.format(Locale.ROOT, "%02x", b & 255));
-            String hash = hex.toString();
+            String hash = hex(digest.digest());
             if (!digestExpected.isEmpty() && !digestExpected.equals(hash)) throw new IOException("素材校验失败");
             set(item, "sha256", hash);
             set(item, "size", size);

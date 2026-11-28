@@ -13,3 +13,5 @@ button:hover { filter: brightness(.96); }
 button:disabled { opacity: .55; cursor: default; }
 .guide { margin: 15px 0; color: #56675b; }
 #status { min-height: 40px; max-height: 190px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; color: #175e4b; }
+
+.merge { display: flex; gap: 7px; align-items: center; font-size: 13px; padding: 6px 0; }

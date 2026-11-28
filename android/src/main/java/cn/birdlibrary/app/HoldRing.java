@@ -42,9 +42,9 @@ final class HoldRing {
         Rect visible = new Rect();
         anchor.getWindowVisibleDisplayFrame(visible);
         int left = Math.round(rawX) + gap;
-        int top = Math.round(rawY) + gap;
+        int top = Math.round(rawY) - gap - size;
         if (left + size > visible.right) left = Math.round(rawX) - size - gap;
-        if (top + size > visible.bottom) top = Math.round(rawY) - size - gap;
+        if (top < visible.top) top = Math.round(rawY) + gap;
         left = Math.max(visible.left, Math.min(visible.right - size, left));
         top = Math.max(visible.top, Math.min(visible.bottom - size, top));
         ring = new RingView(anchor.getContext(), ui);

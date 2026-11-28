@@ -627,7 +627,7 @@ final class Preview {
         String url = item.optString("url"), note = item.optString("annotation");
         if (!url.isEmpty()) ui.option(content, "来源网址 ↗", url, () -> open(url), () -> copy(url));
         String original = item.optString("originalUrl");
-        if (!original.isEmpty() && !original.equals(url)) ui.option(content, "图片直链 ↗", original, () -> open(original), () -> copy(original));
+        if (!original.isEmpty() && !original.equals(url)) ui.option(content, "素材直链 ↗", original, () -> open(original), () -> copy(original));
         List<String> originalInfo = new ArrayList<>();
         for (String part : new String[]{item.optString("mediaRole"), item.optString("originalName"),
                 item.optString("sourceSite"), item.optString("sourceAuthor"), item.optString("sourcePublished"),
@@ -670,14 +670,21 @@ final class Preview {
             int index = i;
             JSONObject noteEntry = comments.get(i);
             String highlight = noteEntry.has("duration") ? "时间 " + noteEntry.optDouble("duration") + " 秒" : "画面区域";
-            ui.option(content, noteEntry.optString("annotation", "批注"), highlight, () -> {
+            String caption = noteEntry.optString("annotation", "批注"), title = noteEntry.optString("name");
+            if (!title.isEmpty() && !title.equals(caption)) highlight += "\n" + caption;
+            ui.option(content, title.isEmpty() ? caption : title, highlight, () -> {
                 if (noteEntry.has("duration") && player != null) {
                     player.seekTo((int) (noteEntry.optDouble("duration") * 1000)); player.start();
                 } else comment(noteEntry, index);
-            }, () -> ui.choose("批注", new String[]{"编辑", "删除"}, choice -> {
-                if (choice == 0) comment(noteEntry, index);
-                else { comments.remove(index); Data.set(item, "comments", new JSONArray(comments)); save(); }
-            }));
+            }, () -> {
+                String link = noteEntry.optString("url");
+                ui.choose("批注", link.isEmpty() ? new String[]{"编辑", "删除"} : new String[]{"编辑", "打开批注链接", "删除"},
+                        choice -> {
+                            if (choice == 0) comment(noteEntry, index);
+                            else if (choice == 1 && !link.isEmpty()) open(link);
+                            else { comments.remove(index); Data.set(item, "comments", new JSONArray(comments)); save(); }
+                        });
+            });
         }
         long created = item.optLong("created");
         String origin = item.optString("origin");
@@ -686,21 +693,62 @@ final class Preview {
     }
     private void edit() {
         LinearLayout form = ui.dialogPanel();
-        EditText name = ui.field(form, "名称", item.optString("name"), InputType.TYPE_CLASS_TEXT);
-        EditText link = ui.field(form, "来源网址", item.optString("url"), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        EditText note = ui.field(form, "备注", item.optString("annotation"), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        Map<String,EditText> fields = new LinkedHashMap<>();
+        int text = InputType.TYPE_CLASS_TEXT;
+        int url = text | InputType.TYPE_TEXT_VARIATION_URI;
+        editable(form, fields, "name", "素材名称", text);
+        editable(form, fields, "url", "来源网址", url);
+        editable(form, fields, "originalUrl", "素材直链", url);
+        editable(form, fields, "annotation", "备注（素材注释）", text | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        activity.section(form, "来源信息");
+        editable(form, fields, "sourceSite", "来源站点", text);
+        editable(form, fields, "sourceAuthor", "作者", text);
+        editable(form, fields, "sourcePublished", "来源发布日期", text);
+        editable(form, fields, "originalName", "原始文件名", text);
+        editable(form, fields, "origin", "采集来源说明", text);
+        List<String> tags = new ArrayList<>(Data.list(item, "tags"));
+        List<String> folders = new ArrayList<>(Data.list(item, "folders"));
+        TextView tagsButton = ui.button("标签 · " + tags.size(), Ui.MINT, Ui.ACCENT, () -> {});
+        tagsButton.setOnClickListener(v -> activity.organizer.pickTags("编辑素材标签", tags, true, values -> {
+            tags.clear(); tags.addAll(values); tagsButton.setText("标签 · " + tags.size());
+        }));
+        form.addView(tagsButton);
+        TextView foldersButton = ui.button("所属文件夹 · " + folders.size(), Ui.MINT, Ui.ACCENT, () -> {});
+        foldersButton.setOnClickListener(v -> activity.organizer.pickFolders("编辑所属文件夹", folders, values -> {
+            folders.clear(); folders.addAll(values); foldersButton.setText("所属文件夹 · " + folders.size());
+        }));
+        form.addView(foldersButton);
         form.addView(ui.text("评分", 13, Ui.SUB, true));
         RatingBar stars = new RatingBar(activity);
         stars.setNumStars(5); stars.setStepSize(1); stars.setRating(item.optInt("rating"));
         form.addView(stars, new LinearLayout.LayoutParams(-2, -2));
-        ui.alert().setTitle("编辑素材").setView(ui.scroll(form)).setNegativeButton("取消", null)
-                .setPositiveButton("保存", (d, n) -> {
-                    if (Ui.value(name).isEmpty()) { ui.toast("名称不能为空"); return; }
-                    String url = Ui.value(link);
-                    if (!url.isEmpty() && Intake.url(url).isEmpty()) { ui.toast("来源网址应以 http 或 https 开头"); return; }
-                    Data.set(item, "name", Ui.value(name)); Data.set(item, "url", url); Data.set(item, "annotation", Ui.value(note));
-                    Data.set(item, "rating", (int) stars.getRating()); save();
-                }).show();
+        AlertDialog edit = ui.alert().setTitle("编辑素材").setView(ui.scroll(form)).setNegativeButton("取消", null)
+                .setPositiveButton("保存", null).create();
+        edit.setOnShowListener(d -> edit.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            EditText name = fields.get("name");
+            if (Ui.value(name).isEmpty()) { name.setError("请输入素材名称"); name.requestFocus(); return; }
+            if (!validWebField(fields.get("url")) || !validWebField(fields.get("originalUrl"))) return;
+            fields.forEach((key, field) -> Data.set(item, key, Ui.value(field)));
+            Data.set(item, "tags", new JSONArray(tags));
+            activity.organizer.replaceFolders(item, folders);
+            Data.set(item, "rating", (int) stars.getRating());
+            edit.dismiss();
+            save();
+        }));
+        edit.show();
+    }
+    private void editable(LinearLayout form, Map<String,EditText> fields, String key, String label, int type) {
+        fields.put(key, ui.field(form, label, item.optString(key), type));
+    }
+    private boolean validWebField(EditText field) {
+        String value = Ui.value(field);
+        if (value.isEmpty()) return true;
+        Uri address = Uri.parse(value);
+        if (("https".equalsIgnoreCase(address.getScheme()) || "http".equalsIgnoreCase(address.getScheme()))
+                && address.getHost() != null && !address.getHost().isEmpty() && !value.matches(".*\\s.*")) return true;
+        field.setError("请输入完整的 http 或 https 链接");
+        field.requestFocus();
+        return false;
     }
     private void options() { options(null, 0, 0); }
     private void choices(View anchor, float x, float y, String title, String[] labels, java.util.function.IntConsumer choice) {
@@ -776,16 +824,25 @@ final class Preview {
     }
     private void comment(JSONObject entry, int index) {
         LinearLayout form = ui.dialogPanel();
-        EditText content = ui.field(form, "批注", entry.optString("annotation"), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
-        ui.alert().setTitle(index < 0 ? "新建批注" : "编辑批注").setView(form)
-                .setNegativeButton("取消", null).setPositiveButton("保存", (d, n) -> {
-                    if (Ui.value(content).isEmpty()) { ui.toast("请输入批注内容"); return; }
-                    List<JSONObject> comments = Data.objects(item.optJSONArray("comments"));
-                    Data.set(entry, "annotation", Ui.value(content));
-                    if (index < 0) { Data.set(entry, "id", Data.id()); comments.add(entry); }
-                    else comments.set(index, entry);
-                    Data.set(item, "comments", new JSONArray(comments)); save();
-                }).show();
+        EditText title = ui.field(form, "批注名称", entry.optString("name"), InputType.TYPE_CLASS_TEXT);
+        EditText body = ui.field(form, "批注内容", entry.optString("annotation"), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        EditText link = ui.field(form, "批注链接", entry.optString("url"), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        AlertDialog edit = ui.alert().setTitle(index < 0 ? "新建批注" : "编辑批注").setView(ui.scroll(form))
+                .setNegativeButton("取消", null).setPositiveButton("保存", null).create();
+        edit.setOnShowListener(d -> edit.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            if (Ui.value(body).isEmpty()) { body.setError("请输入批注内容"); body.requestFocus(); return; }
+            if (!validWebField(link)) return;
+            List<JSONObject> comments = Data.objects(item.optJSONArray("comments"));
+            Data.set(entry, "name", Ui.value(title));
+            Data.set(entry, "annotation", Ui.value(body));
+            Data.set(entry, "url", Ui.value(link));
+            if (index < 0) { Data.set(entry, "id", Data.id()); comments.add(entry); }
+            else comments.set(index, entry);
+            Data.set(item, "comments", new JSONArray(comments));
+            edit.dismiss();
+            save();
+        }));
+        edit.show();
     }
     private void region(File file, boolean selection, boolean crop) {
         Bitmap bitmap = Data.image(file, 1400);

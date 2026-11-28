@@ -13,6 +13,8 @@ const MAX_FILE = 2 * 1024 ** 3;
 const MAX_TOTAL = 16 * 1024 ** 3;
 const MAX_JSON = 32 * 1024 ** 2;
 const MAX_ITEMS = 50000;
+const EXTRA_FIELDS = ['originalUrl', 'sourceSite', 'sourceAuthor', 'sourcePublished', 'originalName', 'origin', 'mediaRole'];
+const CAPTION_FIELDS = ['x', 'y', 'width', 'height', 'duration'];
 const ENTITY = /^[A-Za-z0-9:_-]{1,300}$/;
 const REFERENCE = /^assets\/[a-zA-Z0-9_-]{1,120}$/;
 const GROUP_COLORS = Object.freeze({
@@ -101,21 +103,61 @@ function assetPath(item) {
 }
 function eagleKey(scope, id) { return 'eagle:' + scope.id + ':' + id; }
 function mapping(index, scope) {
-  if (!Object.hasOwn(index, scope.id)) index[scope.id] = {};
+  index[scope.id] = Object.assign(Object.create(null), Object.hasOwn(index, scope.id) ? index[scope.id] : {});
   return index[scope.id];
 }
-async function exportPack(api, scope, items, destination, index) {
+async function sourceHash(filename) {
+  const hash = crypto.createHash('sha256');
+  for await (const chunk of fs.createReadStream(filename)) hash.update(chunk);
+  return hash.digest('hex');
+}
+function portableFields(input, prior = {}) {
+  const fields = { ...prior };
+  for (const key of EXTRA_FIELDS) if (Object.hasOwn(input, key)) fields[key] = string(input[key]);
+  return fields;
+}
+function captionData(comment) {
+  const result = { annotation: string(comment.annotation) };
+  for (const key of CAPTION_FIELDS) if (Number.isFinite(comment[key])) result[key] = comment[key];
+  return result;
+}
+function captionKey(comment) {
+  return string(comment.id) || digest(JSON.stringify(captionData(comment))).slice(0, 24);
+}
+function exportCaptions(comments, stored) {
+  const byId = new Map(Object.entries(stored || {}).filter(([, value]) => value?.id)
+    .map(([key, value]) => [value.id, { key, name: string(value.name), url: string(value.url) }]));
+  return array(comments).map(comment => {
+    const saved = byId.get(string(comment.id));
+    return { ...captionData(comment), id: saved?.key || captionKey(comment),
+      ...(saved?.name ? { name: saved.name } : {}), ...(saved?.url ? { url: saved.url } : {}) };
+  });
+}
+function scopeFolders(folders, items) {
+  const byId = new Map(folders.map(folder => [folder.id, folder]));
+  const used = new Set();
+  for (const item of items) for (let id of array(item.folders)) {
+    while (id && !used.has(id) && byId.has(id)) {
+      used.add(id);
+      id = byId.get(id).parent;
+    }
+  }
+  return folders.filter(folder => used.has(folder.id));
+}
+async function exportPack(api, scope, items, destination, index, selected = false) {
   await currentScope(api, scope);
   if (items.length > MAX_ITEMS) throw new Error('超过 50,000 项，请分批导出');
   const records = mapping(index, scope);
   const aliases = new Map(Object.entries(records).map(([key, value]) => [value.id, key]));
   const groups = api.tagGroup?.get ? await api.tagGroup.get() : [];
-  const folders = Array.from(flatFolders(await api.folder.getAll()).values());
+  const allFolders = Array.from(flatFolders(await api.folder.getAll()).values());
+  const folders = selected ? scopeFolders(allFolders, items) : allFolders;
+  const selectedTags = new Set(items.flatMap(item => array(item.tags)).map(nameKey));
   const groupRecords = array(groups).map(group => ({
     id: string(group.id) || crypto.randomUUID(), name: string(group.name),
-    tags: array(group.tags).filter(tag => typeof tag === 'string'),
+    tags: array(group.tags).filter(tag => typeof tag === 'string' && (!selected || selectedTags.has(nameKey(tag)))),
     color: GROUP_COLORS[group.color] || colorHex(group.color), description: string(group.description)
-  }));
+  })).filter(group => !selected || group.tags.length > 0);
   const payload = new Map();
   const entries = [];
   let total = 0;
@@ -123,13 +165,17 @@ async function exportPack(api, scope, items, destination, index) {
     const id = string(item.id);
     if (!id || item.isDeleted) continue;
     const ext = string(item.ext).toLowerCase();
+    const transferKey = aliases.get(id) || eagleKey(scope, id);
+    const stored = records[transferKey] || {};
     const row = {
-      id, transferKey: aliases.get(id) || eagleKey(scope, id), name: string(item.name) || '未命名',
+      id, transferKey, name: string(item.name) || '未命名',
       ext, mime: types[ext] || 'application/octet-stream', url: string(item.url), origin: 'Eagle',
       tags: array(item.tags), folders: array(item.folders), annotation: string(item.annotation),
       rating: positive(item.star), created: when(item.importedAt), modified: when(item.modifiedAt || item.modificationTime || item.lastModified),
       width: positive(item.width), height: positive(item.height), duration: positive(item.duration) * 1000,
-      comments: array(item.comments), palette: array(item.palettes).map(entry => colorHex(entry.color || entry)).filter(Boolean)
+      ...portableFields({}, stored.extra),
+      ...(Array.isArray(item.comments) ? { comments: exportCaptions(item.comments, stored.captions) } : {}),
+      palette: array(item.palettes).map(entry => colorHex(entry.color || entry)).filter(Boolean)
     };
     if (ext !== 'url') {
       const original = assetPath(item);
@@ -139,6 +185,10 @@ async function exportPack(api, scope, items, destination, index) {
       if (total > MAX_TOTAL) throw new Error('交换包超过 16 GB，请分批导出');
       row.file = 'assets/' + entries.length;
       row.size = info.size;
+      row.sha256 = await sourceHash(original);
+      const finalInfo = await fsp.stat(original);
+      if (info.size !== finalInfo.size || info.mtimeMs !== finalInfo.mtimeMs)
+        throw new Error('原件在导出期间发生变化：' + row.name);
       payload.set(row.file, original);
     }
     entries.push(row);
@@ -243,9 +293,12 @@ async function addFolders(api, ordered) {
       id = string(created?.id);
       if (!id) throw new Error('Eagle 无法创建文件夹：' + folder.name);
       const color = groupColor(string(folder.color));
-      if (color && typeof created.save === 'function') {
-        created.iconColor = color;
-        await created.save();
+      const tags = array(folder.autoTags).filter(tag => typeof tag === 'string' && tag.trim());
+      if (typeof created.save === 'function') {
+        if (color) created.iconColor = color;
+        if (tags.length && 'tags' in created) created.tags = tags;
+        if ((color || tags.length) && await created.save() === false)
+          throw new Error('Eagle 无法保存文件夹信息：' + folder.name);
       }
       found.set(key, id);
     }
@@ -282,26 +335,75 @@ function itemOptions(input, folders) {
     folders: [...new Set(array(input.folders).map(id => folders.get(id)).filter(Boolean))]
   };
 }
-function hasId(api, id) {
-  return api.item.getById(id).then(item => Boolean(item), () => false);
-}
-async function finishItem(api, id, input, report) {
-  const item = await api.item.getById(id);
-  if (!item) throw new Error('无法读取刚加入的 Eagle 素材');
-  item.star = Math.min(5, Math.round(positive(input.rating)));
-  if (positive(input.created) && 'importedAt' in item) item.importedAt = input.created;
-  if (typeof item.save === 'function') await item.save();
-  if (!array(input.comments).length) return;
-  if (typeof item.addComment !== 'function') { report.errors.push(input.name + '：当前 Eagle 版本无法导入批注。'); return; }
-  for (const comment of input.comments) {
-    const caption = { annotation: string(comment.annotation) };
-    for (const field of ['x', 'y', 'width', 'height', 'duration'])
-      if (Number.isFinite(comment[field])) caption[field] = comment[field];
-    try { await item.addComment(caption); }
-    catch (error) { report.errors.push(input.name + ' 的批注：' + error.message); }
+async function findItem(api, id) {
+  if (!id) return null;
+  try { return await api.item.getById(id); }
+  catch (error) {
+    const message = string(error?.message);
+    if (/not found|不存在|找不到/i.test(message)) return null;
+    throw error;
   }
 }
-async function importPack(api, scope, filename, index, saveIndex, progress = () => {}) {
+function sameCaption(left, right) {
+  return JSON.stringify(captionData(left)) === JSON.stringify(captionData(right));
+}
+async function syncCaptions(item, input, saved, report) {
+  if (!Array.isArray(input.comments)) return;
+  const known = new Map(array(item.comments).filter(comment => string(comment.id)).map(comment => [comment.id, comment]));
+  const prior = saved.captions || {};
+  const incoming = Object.create(null);
+  const used = new Set();
+  for (const comment of input.comments) {
+    const key = captionKey(comment);
+    if (!ENTITY.test(key)) continue;
+    const previous = Object.hasOwn(prior, key) ? prior[key] : null;
+    const existing = known.get(previous?.id) || known.get(key)
+      || [...known.values()].find(value => !used.has(value.id) && sameCaption(value, comment));
+    try {
+      let id = existing?.id;
+      if (existing && !sameCaption(existing, comment)) {
+        if (typeof item.updateComment !== 'function') throw new Error('当前 Eagle 版本无法更新批注');
+        await item.updateComment(id, captionData(comment));
+      } else if (!existing) {
+        if (typeof item.addComment !== 'function') throw new Error('当前 Eagle 版本无法导入批注');
+        id = string((await item.addComment(captionData(comment)))?.id);
+        if (!id) throw new Error('未返回批注标识');
+      }
+      used.add(id);
+      incoming[key] = { id, name: string(comment.name), url: string(comment.url) };
+    } catch (error) {
+      if (previous) incoming[key] = previous;
+      report.errors.push(input.name + ' 的批注：' + error.message);
+    }
+  }
+  for (const [key, caption] of Object.entries(prior)) {
+    if (Object.hasOwn(incoming, key) || used.has(caption.id) || !known.has(caption.id)) continue;
+    try {
+      if (typeof item.removeComment !== 'function' || await item.removeComment(caption.id) === false)
+        throw new Error('无法移除批注');
+    } catch (error) {
+      incoming[key] = caption;
+      report.errors.push(input.name + ' 的批注：' + error.message);
+    }
+  }
+  saved.captions = incoming;
+}
+async function finishItem(item, input, options, saved, report, update) {
+  if (!item) throw new Error('无法读取 Eagle 素材');
+  if (update) {
+    item.name = options.name;
+    if (Object.hasOwn(input, 'annotation')) item.annotation = options.annotation;
+    if (Object.hasOwn(input, 'url')) item.url = options.website;
+    if (Object.hasOwn(input, 'tags')) item.tags = options.tags;
+    item.folders = [...new Set([...array(item.folders), ...options.folders])];
+  }
+  if (Object.hasOwn(input, 'rating')) item.star = Math.min(5, Math.round(positive(input.rating)));
+  if (!update && positive(input.created) && 'importedAt' in item) item.importedAt = input.created;
+  if (typeof item.save !== 'function' || await item.save() === false) throw new Error('Eagle 未保存素材信息');
+  saved.extra = portableFields(input, saved.extra);
+  await syncCaptions(item, input, saved, report);
+}
+async function importPack(api, scope, filename, index, saveIndex, progress = () => {}, update = false) {
   const temporary = await fsp.mkdtemp(path.join(os.tmpdir(), 'bird-eagle-'));
   let zip;
   try {
@@ -311,11 +413,12 @@ async function importPack(api, scope, filename, index, saveIndex, progress = () 
     const ordered = folderTree(array(pack.folders));
     await currentScope(api, scope);
     const folders = await addFolders(api, ordered);
-    const report = { added: 0, skipped: 0, errors: [] };
+    const report = { added: 0, updated: 0, skipped: 0, conflicts: 0, errors: [] };
     await addGroups(api, array(pack.tagGroups), report);
     if (array(pack.smartFolders).length || array(pack.actions).length)
       report.errors.push('Bird 的智能文件夹和动作规则可在 Bird 中恢复。');
     const records = mapping(index, scope);
+    const verified = new Map();
     for (let i = 0; i < pack.items.length; i++) {
       const input = pack.items[i];
       progress(i + 1, pack.items.length);
@@ -323,11 +426,36 @@ async function importPack(api, scope, filename, index, saveIndex, progress = () 
       const prior = Object.hasOwn(records, input.transferKey) ? records[input.transferKey] : null;
       const selfPrefix = 'eagle:' + scope.id + ':';
       const selfId = input.transferKey.startsWith(selfPrefix) ? input.transferKey.slice(selfPrefix.length) : '';
-      if ((prior?.id && await hasId(api, prior.id)) || (selfId && await hasId(api, selfId))) { report.skipped++; continue; }
       let local;
       try {
-        let id;
         const options = itemOptions(input, folders);
+        const existing = await findItem(api, prior?.id || selfId);
+        if (existing) {
+          if ((!update && !prior?.pending) || existing.isDeleted) { report.skipped++; continue; }
+          const sameFile = input.file
+            ? Boolean(input.sha256 && string(existing.ext) !== 'url'
+              && input.sha256 === await sourceHash(assetPath(existing)))
+            : string(existing.ext) === 'url' && isWeb(input.url);
+          if (!sameFile) { report.conflicts++; continue; }
+          if (input.file) {
+            if (!verified.has(input.file)) {
+              const body = await stream(zip, entries.get(input.file));
+              const hash = crypto.createHash('sha256');
+              for await (const chunk of body) hash.update(chunk);
+              verified.set(input.file, hash.digest('hex'));
+            }
+            if (verified.get(input.file) !== input.sha256) { report.conflicts++; continue; }
+          }
+          await currentScope(api, scope);
+          const saved = { ...prior, id: existing.id };
+          await finishItem(existing, input, options, saved, report, true);
+          delete saved.pending;
+          records[input.transferKey] = saved;
+          await saveIndex();
+          report.updated++;
+          continue;
+        }
+        let id;
         if (input.file) {
           local = path.join(temporary, 'asset-' + i + '.' + extSafe(string(input.ext)));
           await extract(zip, entries.get(input.file), local, string(input.sha256));
@@ -341,10 +469,12 @@ async function importPack(api, scope, filename, index, saveIndex, progress = () 
           id = await api.item.addFromPath(local, options);
         }
         if (!string(id)) throw new Error('Eagle 未返回素材标识');
-        records[input.transferKey] = { id };
+        const saved = records[input.transferKey] = { id, extra: portableFields(input), pending: true };
         report.added++;
         await saveIndex();
-        await finishItem(api, id, input, report);
+        await finishItem(await api.item.getById(id), input, options, saved, report, false);
+        delete saved.pending;
+        await saveIndex();
       } catch (error) { report.errors.push(input.name + '：' + error.message); }
       finally { if (local) await fsp.rm(local, { force: true }); }
     }

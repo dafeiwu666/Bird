@@ -3,8 +3,8 @@ package cn.birdlibrary.app;
 import android.widget.*;
 
 final class HelpPage {
-    static final String NOTES = "素材拖到页面上下边缘会自动滚动。文件夹和标签也支持先长按多选，再拖动或打开菜单。\n\n"
-            + "从 Bird 添加图层会回到主页选图。画布中长按可增减选中的图层，再一起调整。";
+    static final String NOTES = "素材信息可以编辑名称、来源网址、原件直链、备注和来源详情。右下角 ＋ 支持从相册、文件或文件夹导入，长按进度圈移到触点右上方。\n\n"
+            + "Bird 和 Eagle 可以用交换包传输原文件和分类，也可选择更新原件相同的已有素材信息。";
 
     static void firstOpen(MainActivity activity, Runnable after) {
         String current = ReleaseUpdates.installed(activity).versionName;
@@ -35,7 +35,7 @@ final class HelpPage {
         entry(activity, body, "大图与原位编辑", "左右滑动换图，点图外空白返回，双指可以移动、缩放或预览旋转。长按图片可复原画面位置，也可裁剪、旋转或框选批注。裁剪和旋转直接更新 Bird 里的这项素材。");
         entry(activity, body, "多图编辑", "点主页右下角的画笔选择图片。单点图层编辑一张，点空白切换到全部。长按图片可增减选中的图层。选调色项目后拖动滑块，长按「对比」查看原图。从 Bird 添加图片时可在主页多选，关闭时可保留草稿。");
         entry(activity, body, "工具栏与外观", "工具栏按钮可在主页拖动，避开搜索栏和 ＋。菜单从按钮位置展开。设置中可全屏预览外观并裁剪背景。");
-        entry(activity, body, "导入素材与 Eagle 互导", "右下角 ＋ 打开相册。工具栏的「导入素材」也可选择文件或整个文件夹。Eagle 交换包请从「Eagle 互导」处理。");
+        entry(activity, body, "导入素材与 Eagle 互导", "右下角 ＋ 和工具栏的「导入素材」都可选择相册、文件或整个文件夹。通过「Eagle 互导」导出或导入交换包，导入时可选择是否更新已有素材信息。");
         entry(activity, body, "通过分享收藏", "从其他应用的 Android 分享菜单选「Bird」即可收藏图片。如果分享内容只有文字或网址，Bird 会按设定的时间窗口匹配图库。");
         host.addView(ui.scroll(body), new FrameLayout.LayoutParams(-1, -1));
     }

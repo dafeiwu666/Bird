@@ -75,6 +75,7 @@ public final class MainActivity extends Activity {
     final Set<String> selected = new LinkedHashSet<>();
     final Set<String> unlocked = new HashSet<>();
     private Set<String> pendingExport;
+    private boolean updateImportedMetadata;
     private String pendingFile;
     private boolean registered;
     private int randomSeed = new Random().nextInt();
@@ -126,6 +127,7 @@ public final class MainActivity extends Activity {
             returnToTags = state.getBoolean("returnToTags");
             tagManagerGroup = state.getString("tagManagerGroup", "");
             pendingFile = state.getString("pendingFile");
+            updateImportedMetadata = state.getBoolean("updateImportedMetadata");
             editingSelection = state.getBoolean("editingSelection");
             ArrayList<String> selection = state.getStringArrayList("selected");
             if (selection != null) selected.addAll(selection);
@@ -151,6 +153,7 @@ public final class MainActivity extends Activity {
         state.putBoolean("returnToTags", returnToTags);
         state.putString("tagManagerGroup", tagManagerGroup);
         state.putString("pendingFile", pendingFile);
+        state.putBoolean("updateImportedMetadata", updateImportedMetadata);
         state.putBoolean("editingSelection", editingSelection);
         state.putStringArrayList("selected", new ArrayList<>(selected));
         if (pendingExport != null) state.putStringArrayList("pendingExport", new ArrayList<>(pendingExport));
@@ -322,10 +325,10 @@ public final class MainActivity extends Activity {
         if (empty != null) empty.setBackground(ui.bg(Ui.PAPER, 24, Ui.LINE));
     }
     private void mountAddButton() {
-        TextView button = ui.button("＋", Ui.MINT, Ui.TEXT, this::pickPhotos);
+        TextView button = ui.button("＋", Ui.MINT, Ui.TEXT, this::addOptions);
         button.setTextSize(27);
         button.setPadding(0, 0, 0, 0);
-        button.setContentDescription("从相册导入");
+        button.setContentDescription("导入素材");
         button.setElevation(ui.dp(9));
         addButton = button;
         content.addView(button, new FrameLayout.LayoutParams(ui.dp(51), ui.dp(51), Gravity.BOTTOM | Gravity.RIGHT));
@@ -1083,7 +1086,17 @@ public final class MainActivity extends Activity {
     private void pickFiles() {
         startActivityForResult(document(Intent.ACTION_OPEN_DOCUMENT, "*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), PICK);
     }
-    private void importPack() { startActivityForResult(document(Intent.ACTION_OPEN_DOCUMENT, "*/*"), IMPORT_PACK); }
+    private void importPack() {
+        ui.alert().setTitle("导入 Eagle / Bird 交换包")
+                .setMessage("更新模式会同步同一素材的名称、链接、备注、标签、评分和批注。两边的原件不同时会保留当前版本。")
+                .setNegativeButton("取消", null)
+                .setNeutralButton("只导入新素材", (d, n) -> choosePack(false))
+                .setPositiveButton("同时更新已有素材", (d, n) -> choosePack(true)).show();
+    }
+    private void choosePack(boolean merge) {
+        updateImportedMetadata = merge;
+        startActivityForResult(document(Intent.ACTION_OPEN_DOCUMENT, "*/*"), IMPORT_PACK);
+    }
     private void exportPack(Set<String> ids) {
         Set<String> locked = organizer.lockedIds();
         if (!locked.isEmpty() && ids == null) {
@@ -1136,8 +1149,11 @@ public final class MainActivity extends Activity {
                     return DirectoryImport.writeCsv(db, where, locked, output);
                 }
             });
-        } else if (uri != null && code == IMPORT_PACK) job("正在导入交换包…", () -> Transfer.read(db, where, uri));
-        else if (uri != null && code == EXPORT_PACK) {
+        } else if (uri != null && code == IMPORT_PACK) {
+            boolean update = updateImportedMetadata;
+            updateImportedMetadata = false;
+            job("正在导入交换包…", () -> Transfer.read(db, where, uri, update));
+        } else if (uri != null && code == EXPORT_PACK) {
             Set<String> ids = pendingExport;
             pendingExport = null;
             job("正在导出交换包…", () -> { Transfer.write(db, where, uri, ids); return "交换包已保存"; });

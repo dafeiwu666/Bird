@@ -4,6 +4,7 @@ import android.net.Uri;
 import org.json.*;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.*;
 import java.util.zip.*;
 
@@ -11,6 +12,8 @@ final class Transfer {
     private static final String FORMAT = "birdpack";
     private static final int MAX_JSON = 32 * 1024 * 1024;
     private static final int MAX_ITEMS = 50000;
+    private static final String[] EDITABLE_FIELDS = {"name", "url", "originalUrl", "annotation", "sourceSite",
+            "sourceAuthor", "sourcePublished", "originalName", "origin", "mediaRole", "tags", "rating", "comments"};
     private static final long MAX_TOTAL = 16L * 1024 * 1024 * 1024;
     private static final Map<String, String> SECTIONS = new LinkedHashMap<>();
     static {
@@ -24,8 +27,6 @@ final class Transfer {
     static void write(Data db, String library, Uri output, Set<String> ids) throws Exception {
         JSONObject manifest = Data.obj("format", FORMAT, "version", 1, "source", "bird",
                 "library", db.find(Data.DEFAULT, "library", library).optString("name"));
-        for (Map.Entry<String, String> entry : SECTIONS.entrySet())
-            Data.set(manifest, entry.getKey(), new JSONArray(db.all(library, entry.getValue())));
         List<JSONObject> items = new ArrayList<>();
         Map<String, File> payload = new LinkedHashMap<>();
         for (JSONObject item : db.all(library, "item")) {
@@ -40,6 +41,8 @@ final class Transfer {
             if (item.optString("transferKey").isEmpty()) Data.set(item, "transferKey", "bird:" + item.optString("id"));
             items.add(item);
         }
+        for (Map.Entry<String, String> section : SECTIONS.entrySet())
+            Data.set(manifest, section.getKey(), new JSONArray(exportSection(db, library, section.getValue(), items, ids != null)));
         Data.set(manifest, "items", new JSONArray(items));
         byte[] bytes = manifest.toString().getBytes(StandardCharsets.UTF_8);
         if (bytes.length > MAX_JSON || items.size() > MAX_ITEMS) throw new IOException("交换包过大，请分批导出");
@@ -58,7 +61,38 @@ final class Transfer {
             }
         }
     }
-    static String read(Data db, String library, Uri source) throws Exception {
+    private static List<JSONObject> exportSection(Data db, String library, String kind,
+                                                  List<JSONObject> items, boolean partial) {
+        if (partial && ("smart".equals(kind) || "action".equals(kind))) return Collections.emptyList();
+        List<JSONObject> records = db.all(library, kind);
+        if ("folder".equals(kind)) {
+            for (JSONObject folder : records) folder.remove("pin");
+            if (!partial) return records;
+            Map<String, JSONObject> folders = new HashMap<>();
+            for (JSONObject folder : records) folders.put(folder.optString("id"), folder);
+            Set<String> used = new HashSet<>();
+            for (JSONObject item : items) {
+                for (String id : Data.list(item, "folders")) {
+                    while (folders.containsKey(id) && used.add(id)) id = folders.get(id).optString("parent");
+                }
+            }
+            records.removeIf(folder -> !used.contains(folder.optString("id")));
+        } else if (partial) {
+            Set<String> used = new HashSet<>();
+            for (JSONObject item : items) for (String tag : Data.list(item, "tags")) used.add(Data.fold(tag));
+            if ("tag".equals(kind)) records.removeIf(tag -> !used.contains(Data.fold(tag.optString("name"))));
+            if ("group".equals(kind)) {
+                for (JSONObject group : records) {
+                    List<String> members = Data.list(group, "tags");
+                    members.removeIf(tag -> !used.contains(Data.fold(tag)));
+                    Data.set(group, "tags", new JSONArray(members));
+                }
+                records.removeIf(group -> Data.list(group, "tags").isEmpty());
+            }
+        }
+        return records;
+    }
+    static String read(Data db, String library, Uri source, boolean update) throws Exception {
         File staged = File.createTempFile("birdpack-", ".zip", db.context.getCacheDir());
         try {
             try (InputStream input = db.context.getContentResolver().openInputStream(source);
@@ -66,12 +100,14 @@ final class Transfer {
                 if (input == null) throw new IOException("无法读取交换包");
                 Data.copy(input, output, MAX_TOTAL + MAX_JSON + 16L * 1024 * 1024, null);
             }
-            return readStaged(db, library, staged);
+            return readStaged(db, library, staged, update);
         } finally { staged.delete(); }
     }
-    private static String readStaged(Data db, String library, File staged) throws Exception {
+    private static String readStaged(Data db, String library, File staged, boolean update) throws Exception {
         Map<String, List<JSONObject>> batch = new LinkedHashMap<>();
-        int skipped = 0;
+        List<JSONObject> ingested = new ArrayList<>();
+        int skipped = 0, updated = 0, conflicts = 0;
+        boolean committed = false;
         try (ZipFile zip = new ZipFile(staged)) {
             ZipEntry first = zip.getEntry("manifest.json");
             if (first == null || first.getSize() > MAX_JSON) throw new IOException("无效的 Bird 交换包");
@@ -88,12 +124,17 @@ final class Transfer {
             List<JSONObject> folders = Data.objects(manifest.optJSONArray("folders"));
             if (folders.size() > MAX_ITEMS) throw new IOException("交换包文件夹过多");
             Map<String, String> folderIds = folders(db, library, folders, batch);
-            Map<String, String> keys = new HashMap<>();
-            for (JSONObject item : db.all(library, "item"))
-                keys.put(item.optString("transferKey", "bird:" + item.optString("id")), item.optString("id"));
+            Map<String, JSONObject> keys = new HashMap<>();
+            for (JSONObject item : db.all(library, "item")) {
+                keys.put("bird:" + item.optString("id"), item);
+                String alias = item.optString("transferKey");
+                if (!alias.isEmpty()) keys.put(alias, item);
+            }
+            Set<String> importedKeys = new HashSet<>();
             Map<String, List<JSONObject>> payload = new LinkedHashMap<>();
-            List<JSONObject> added = new ArrayList<>();
+            List<JSONObject> added = new ArrayList<>(), updates = new ArrayList<>();
             Set<String> declared = new HashSet<>();
+            Map<String, String> verifiedUpdates = new HashMap<>();
             for (JSONObject item : all) {
                 String entry = item.optString("file");
                 if (!entry.isEmpty()) {
@@ -101,18 +142,47 @@ final class Transfer {
                     declared.add(entry);
                 }
                 String key = item.optString("transferKey");
-                if (key.isEmpty() || key.length() > 300) throw new IOException("交换包素材缺少稳定标识");
-                if (keys.containsKey(key)) { skipped++; continue; }
+                if (key.isEmpty() || key.length() > 300 || !importedKeys.add(key))
+                    throw new IOException("交换包素材标识无效或重复");
+                List<String> mapped = new ArrayList<>();
+                for (String old : Data.list(item, "folders")) {
+                    String id = folderIds.get(old);
+                    if (id != null && !mapped.contains(id)) mapped.add(id);
+                }
+                JSONObject existing = keys.get(key);
+                if (existing != null) {
+                    if (!update || existing.optBoolean("trashed")) { skipped++; continue; }
+                    String original = existing.optString("sha256"), scanned = item.optString("sha256");
+                    if (entry.isEmpty() ? !original.isEmpty() : scanned.isEmpty() || !original.equals(scanned)) {
+                        conflicts++;
+                        continue;
+                    }
+                    if (!entry.isEmpty()) {
+                        String checked = verifiedUpdates.get(entry);
+                        if (checked == null) {
+                            ZipEntry originalEntry = zip.getEntry(entry);
+                            if (originalEntry == null || originalEntry.getSize() < 0 || originalEntry.getSize() > Data.MAX_FILE)
+                                throw new IOException("交换包缺少原件或文件大小无效");
+                            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+                            try (CheckedInputStream input = new CheckedInputStream(zip.getInputStream(originalEntry), new CRC32())) {
+                                verify(originalEntry, input, Data.copy(input, null, Data.MAX_FILE, digest));
+                            }
+                            checked = Data.hex(digest.digest());
+                            verifiedUpdates.put(entry, checked);
+                        }
+                        if (!scanned.equals(checked)) { conflicts++; continue; }
+                    }
+                    if (mergeItem(existing, item, mapped)) { updates.add(existing); updated++; }
+                    else skipped++;
+                    continue;
+                }
                 String id = Data.id();
-                keys.put(key, id);
                 Data.set(item, "id", id);
                 Data.set(item, "trashed", false);
                 String ext = item.optString("ext").toLowerCase(Locale.ROOT);
                 if (!ext.matches("[a-z0-9]{0,12}")) ext = "";
                 Data.set(item, "ext", ext);
                 if (!item.has("mime") || item.optString("mime").isEmpty()) Data.set(item, "mime", Data.mime(ext));
-                List<String> mapped = new ArrayList<>();
-                for (String old : Data.list(item, "folders")) if (folderIds.containsKey(old)) mapped.add(folderIds.get(old));
                 Data.set(item, "folders", new JSONArray(mapped));
                 if (!entry.isEmpty()) payload.computeIfAbsent(entry, unused -> new ArrayList<>()).add(item);
                 else item.remove("sha256");
@@ -137,6 +207,7 @@ final class Transfer {
                     JSONObject firstItem = items.get(0);
                     try (CheckedInputStream input = new CheckedInputStream(zip.getInputStream(entry), new CRC32())) {
                         db.ingest(input, firstItem, firstItem.optString("sha256"));
+                        ingested.add(firstItem);
                         verify(entry, input, firstItem.optLong("size"));
                     }
                     for (JSONObject item : items.subList(1, items.size())) {
@@ -152,12 +223,19 @@ final class Transfer {
                 String kind = section.getValue();
                 if ("folder".equals(kind)) continue;
                 List<JSONObject> current = db.all(library, kind);
-                Set<String> names = new HashSet<>();
-                for (JSONObject existing : current) names.add(Data.fold(existing.optString("name")));
+                Map<String,JSONObject> byName = new HashMap<>();
+                for (JSONObject existing : current) byName.put(Data.fold(existing.optString("name")), existing);
                 List<JSONObject> incoming = new ArrayList<>();
                 for (JSONObject record : Data.objects(manifest.optJSONArray(section.getKey()))) {
                     String name = record.optString("name").trim();
-                    if (name.isEmpty() || !names.add(Data.fold(name))) continue;
+                    if (name.isEmpty()) continue;
+                    String normalized = Data.fold(name);
+                    JSONObject found = byName.get(normalized);
+                    if (found != null) {
+                        if ("group".equals(kind) && mergeNames(found, "tags", Data.list(record, "tags"))) incoming.add(found);
+                        continue;
+                    }
+                    byName.put(normalized, record);
                     Data.set(record, "id", Data.id());
                     if ("smart".equals(kind)) remapRules(record, folderIds);
                     if ("action".equals(kind) && record.has("folder"))
@@ -166,10 +244,41 @@ final class Transfer {
                 }
                 batch.put(kind, incoming);
             }
-            batch.put("item", added);
+            List<JSONObject> writes = new ArrayList<>(added);
+            writes.addAll(updates);
+            batch.put("item", writes);
             db.batch(library, batch);
-            return "已导入 " + added.size() + " 项，跳过 " + skipped + " 项已有素材";
+            committed = true;
+            return "新增 " + added.size() + " 项，更新 " + updated + " 项，跳过 " + skipped + " 项"
+                    + (conflicts == 0 ? "" : "，原件不同或无法校验 " + conflicts + " 项");
+        } finally {
+            if (!committed) for (JSONObject item : ingested) db.removeUnused(db.file(item));
         }
+    }
+    private static boolean mergeNames(JSONObject existing, String field, List<String> incoming) {
+        List<String> names = Data.list(existing, field);
+        Set<String> keys = new HashSet<>();
+        for (String name : names) keys.add(Data.fold(name));
+        boolean changed = false;
+        for (String name : incoming) if (keys.add(Data.fold(name))) { names.add(name); changed = true; }
+        if (changed) Data.set(existing, field, new JSONArray(names));
+        return changed;
+    }
+    private static boolean mergeItem(JSONObject existing, JSONObject incoming, List<String> folders) {
+        boolean changed = false;
+        for (String field : EDITABLE_FIELDS) {
+            if (!incoming.has(field)) continue;
+            Object value = incoming.opt(field);
+            if (value == null || JSONObject.NULL.equals(value)
+                    || "name".equals(field) && incoming.optString(field).trim().isEmpty()) continue;
+            Object prior = existing.opt(field);
+            if (prior != null && prior.toString().equals(value.toString())) continue;
+            Data.set(existing, field, value);
+            changed = true;
+        }
+        if (mergeNames(existing, "folders", folders)) changed = true;
+        if (changed) Data.set(existing, "modified", System.currentTimeMillis());
+        return changed;
     }
     private static void verify(ZipEntry entry, CheckedInputStream input, long length) throws IOException {
         if (entry.getSize() != length || entry.getCrc() != input.getChecksum().getValue())
