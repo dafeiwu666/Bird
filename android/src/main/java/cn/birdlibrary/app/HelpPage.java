@@ -7,9 +7,10 @@ import android.widget.TextView;
 
 final class HelpPage {
     private static final String[][] CURRENT = {
-            {"工具栏按钮", "工具栏按钮与右下角按钮大小相同，图标统一为白色。"}
+            {"0.8.9 · 工具栏按钮", "工具栏按钮与右下角按钮大小相同，图标统一为白色。"}
     };
     private static final String[][] HISTORY = {
+            {"0.8.8 · 工具栏按钮", "工具栏按钮与右下角按钮大小相同，图标统一为白色。"},
             {"0.8.7 · 从分享直接导入 Eagle 交换包", "把电脑导出的 .birdpack 通过系统分享或「用其他应用打开」发送给 Bird，即可导入当前素材库。导入结果会显示新增和跳过的素材数量。"},
             {"0.8.6 · 更新地址", "GitHub 仓库改名为 eagle-bird，检查更新和下载安装已使用新地址。"},
             {"0.8.5 · 分享抓图替换原件", "单个附件命中抓图时，在同一条素材中更换文件，保留名称、链接、备注、标签、文件夹和评分。两个时间窗同时打开时，优先用分享后的图片。跳过照片授权或没有匹配时，保留原附件。"},
@@ -37,9 +38,6 @@ final class HelpPage {
         LinearLayout body = panel(activity.ui);
         activity.section(body, "本次更新 · Bird " + ReleaseUpdates.installed(activity).versionName);
         entries(activity, body, CURRENT);
-        activity.ui.separator(body);
-        activity.section(body, "最近版本");
-        entries(activity, body, HISTORY);
         scrollDialog(activity, "更新日志", body, "关闭");
     }
 
