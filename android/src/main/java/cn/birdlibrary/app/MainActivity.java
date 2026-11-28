@@ -136,7 +136,10 @@ public final class MainActivity extends Activity {
         shuffle = !canvasPicker && db.prefs.getBoolean("shuffle_mode", false);
         if (canvasPicker) editingSelection = true;
         render();
-        if (!canvasPicker) root.post(() -> HelpPage.firstOpen(this, this::checkFirstLaunchPermission));
+        if (!canvasPicker) root.post(() -> {
+            checkFirstLaunchPermission();
+            if (state == null) ReleaseUpdates.checkOnLaunch(this);
+        });
     }
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);

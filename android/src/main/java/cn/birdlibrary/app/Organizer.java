@@ -49,7 +49,8 @@ final class Organizer {
         catalog.sort(Comparator.comparing(folder -> Data.fold(folder.optString("name"))));
         EditText search = ui.searchField("搜索文件夹");
         search.setText(folderQuery);
-        panel.addView(search, new LinearLayout.LayoutParams(-1, ui.dp(42)));
+        search.setTextSize(13);
+        panel.addView(search, new LinearLayout.LayoutParams(-1, ui.dp(Ui.COMPACT_SEARCH_HEIGHT)));
         folderSelection = ui.text("", 12, Ui.ACCENT, true);
         folderSelection.setOnClickListener(v -> clearFolderSelection());
         panel.addView(folderSelection, new LinearLayout.LayoutParams(-1, ui.dp(24)));
@@ -181,7 +182,7 @@ final class Organizer {
     }
     private void refreshFolderSelection() {
         if (folderSelection != null) {
-            folderSelection.setVisibility(selectedFolders.isEmpty() ? View.INVISIBLE : View.VISIBLE);
+            folderSelection.setVisibility(selectedFolders.isEmpty() ? View.GONE : View.VISIBLE);
             folderSelection.setText("已选 " + selectedFolders.size() + " 个文件夹  ·  清除");
         }
         visibleFolders.forEach((id, row) -> {

@@ -211,6 +211,8 @@ final class Ui {
         popup.setIsLaidOutInScreen(true);
         popup.showAtLocation(anchor, Gravity.TOP | Gravity.LEFT, left, top);
     }
+    static final int COMPACT_SEARCH_HEIGHT = 34;
+
     EditText searchField(String label) {
         EditText input = new EditText(activity);
         input.setSingleLine(true);

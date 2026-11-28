@@ -19,6 +19,7 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import org.json.JSONArray;
 import org.json.JSONObject;
 import org.json.JSONException;
 import org.xmlpull.v1.XmlPullParser;
@@ -27,7 +28,7 @@ import org.xmlpull.v1.XmlPullParserException;
 final class ReleaseUpdates {
     private static final String REPO = "dafeiwu666/eagle-bird";
     private static final String RELEASES = "https://github.com/" + REPO + "/releases/";
-    private static final String RELEASE_API = "https://api.github.com/repos/" + REPO + "/releases/latest";
+    private static final String RELEASE_API = "https://api.github.com/repos/" + REPO + "/releases";
     private static final int MAX_APK = 64 * 1024 * 1024;
     private static final ExecutorService NETWORK = Executors.newSingleThreadExecutor();
 
@@ -35,33 +36,85 @@ final class ReleaseUpdates {
         try { return context.getPackageManager().getPackageInfo(context.getPackageName(), PackageManager.GET_SIGNING_CERTIFICATES); }
         catch (PackageManager.NameNotFoundException error) { throw new IllegalStateException(error); }
     }
+    static String notesUrl() { return RELEASES; }
+
+    static void loadNotes(MainActivity activity, java.util.function.Consumer<JSONArray> result) {
+        NETWORK.execute(() -> {
+            JSONArray notes = null;
+            try {
+                notes = fetchNotes();
+                activity.db.prefs.edit().putString("release_notes_cache", notes.toString()).apply();
+            } catch (IOException | JSONException ignored) {}
+            JSONArray loaded = notes;
+            activity.runOnUiThread(() -> {
+                if (!activity.isFinishing() && !activity.isDestroyed()) result.accept(loaded);
+            });
+        });
+    }
+
+    private static JSONArray fetchNotes() throws IOException, JSONException {
+        HttpURLConnection connection = open(new URL(RELEASE_API + "?per_page=20"));
+        try {
+            connection.setRequestProperty("Accept", "application/vnd.github+json");
+            if (connection.getResponseCode() != 200) throw new IOException("无法读取 GitHub 更新日志");
+            try (InputStream input = connection.getInputStream()) {
+                ByteArrayOutputStream response = new ByteArrayOutputStream();
+                copy(input, response, 4 * 1024 * 1024);
+                JSONArray releases = new JSONArray(response.toString(StandardCharsets.UTF_8.name()));
+                JSONArray notes = new JSONArray();
+                for (int i = 0; i < releases.length(); i++) {
+                    JSONObject release = releases.optJSONObject(i);
+                    if (release == null || release.optBoolean("draft") || release.optBoolean("prerelease")) continue;
+                    String tag = release.optString("tag_name");
+                    if (releaseTag(tag)) notes.put(Data.obj("version", tag.replaceFirst("^v", ""),
+                            "title", release.optString("name"), "body", release.optString("body", "")));
+                }
+                return notes;
+            }
+        } finally { connection.disconnect(); }
+    }
+
     static File cached(Context context) { return new File(context.getCacheDir(), "bird-update.apk"); }
 
-    static void check(MainActivity activity) {
-        PackageInfo current = installed(activity);
-        AlertDialog progress = busy(activity, "正在检查 GitHub 发行版…");
+    static void check(MainActivity activity) { check(activity, false); }
+    static void checkOnLaunch(MainActivity activity) { check(activity, true); }
+
+    private static void check(MainActivity activity, boolean automatic) {
+        String current = installed(activity).versionName;
+        AlertDialog progress = automatic ? null : busy(activity, "正在检查 GitHub 发行版…");
         NETWORK.execute(() -> {
             try {
-                String tag = latestTag();
+                JSONObject release = latestRelease();
+                String tag = release.optString("tag_name");
                 String version = tag.replaceFirst("^v", "");
-                boolean newer = compare(version, current.versionName) > 0;
-                String apk = RELEASES + "download/" + tag + "/Bird-" + version + ".apk";
+                boolean newer = compare(version, current) > 0;
                 done(activity, progress, () -> {
-                    if (!newer) message(activity, "已是最新版本", "当前安装 Bird " + current.versionName);
-                    else activity.ui.alert().setTitle("发现 Bird " + version)
-                            .setMessage("当前版本 " + current.versionName + "。覆盖安装会保留 Bird 素材库。")
-                            .setNegativeButton("取消", null)
-                            .setPositiveButton("下载更新", (d, n) -> download(activity, apk, version)).show();
+                    if (newer) {
+                        if (!automatic || !version.equals(activity.db.prefs.getString("ignored_update", "")))
+                            promptUpdate(activity, current, tag, version, release.optString("body", ""));
+                    } else if (!automatic) message(activity, "已是最新版本", "当前安装 Bird " + current);
                 });
-            } catch (Exception e) {
-                done(activity, progress, () -> activity.ui.alert().setTitle("检查更新").setMessage(reason(e))
+            } catch (Exception error) {
+                if (!automatic) done(activity, progress, () -> activity.ui.alert().setTitle("检查更新").setMessage(reason(error))
                         .setNegativeButton("关闭", null)
                         .setPositiveButton("打开发布页", (d, which) -> {
                             try { activity.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(RELEASES))); }
-                            catch (RuntimeException error) { activity.ui.toast("无法打开浏览器"); }
+                            catch (ActivityNotFoundException unavailable) { activity.ui.toast("无法打开浏览器"); }
                         }).show());
             }
         });
+    }
+
+    private static void promptUpdate(MainActivity activity, String current, String tag, String version, String notes) {
+        String apk = RELEASES + "download/" + tag + "/Bird-" + version + ".apk";
+        String details = notes.trim();
+        activity.ui.alert().setTitle("发现 Bird " + version)
+                .setMessage("当前版本 Bird " + current + "。确认后下载更新。"
+                        + (details.isEmpty() ? "" : "\n\n" + details))
+                .setNeutralButton("不再提示", (d, n) ->
+                        activity.db.prefs.edit().putString("ignored_update", version).apply())
+                .setNegativeButton("取消", null)
+                .setPositiveButton("确认", (d, n) -> download(activity, apk, version)).show();
     }
 
     private static void download(MainActivity activity, String url, String version) {
@@ -123,13 +176,13 @@ final class ReleaseUpdates {
         message(activity, "无法打开系统安装界面", "可通过 GitHub Releases 下载 APK。");
     }
 
-    private static String latestTag() throws IOException {
+    private static JSONObject latestRelease() throws IOException {
         try {
-            return apiTag();
+            return apiRelease();
         } catch (IOException apiError) {
-            try { return redirectTag(); }
+            try { return Data.obj("tag_name", redirectTag()); }
             catch (IOException redirectError) {
-                try { return feedTag(); }
+                try { return Data.obj("tag_name", feedTag()); }
                 catch (IOException feedError) {
                     apiError.addSuppressed(redirectError);
                     apiError.addSuppressed(feedError);
@@ -138,8 +191,8 @@ final class ReleaseUpdates {
             }
         }
     }
-    private static String apiTag() throws IOException {
-        HttpURLConnection connection = open(new URL(RELEASE_API));
+    private static JSONObject apiRelease() throws IOException {
+        HttpURLConnection connection = open(new URL(RELEASE_API + "/latest"));
         try {
             connection.setRequestProperty("Accept", "application/vnd.github+json");
             connection.setRequestProperty("Cache-Control", "no-cache");
@@ -152,7 +205,7 @@ final class ReleaseUpdates {
                 String tag = release.optString("tag_name");
                 if (release.optBoolean("draft") || release.optBoolean("prerelease") || !releaseTag(tag))
                     throw new IOException("GitHub 未返回有效的正式发行版。");
-                return tag;
+                return release;
             } catch (JSONException error) {
                 throw new IOException("GitHub 返回的发行版信息格式无效。", error);
             }
@@ -277,7 +330,7 @@ final class ReleaseUpdates {
     private static void done(MainActivity activity, AlertDialog progress, Runnable result) {
         activity.runOnUiThread(() -> {
             if (activity.isFinishing() || activity.isDestroyed()) return;
-            progress.dismiss();
+            if (progress != null) progress.dismiss();
             result.run();
         });
     }

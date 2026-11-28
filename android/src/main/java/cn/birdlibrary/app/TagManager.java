@@ -45,7 +45,7 @@ final class TagManager {
         EditText search = ui.searchField("搜索标签");
         LinearLayout searchRow = ui.row();
         search.setTextSize(13);
-        ui.grow(searchRow, search);
+        searchRow.addView(search, new LinearLayout.LayoutParams(0, ui.dp(Ui.COMPACT_SEARCH_HEIGHT), 1));
         TextView alphabetic = ui.button("A–Z", Ui.BG, Ui.ACCENT, () -> {
             activity.db.prefs.edit().remove(orderKey()).apply();
             refresh();
