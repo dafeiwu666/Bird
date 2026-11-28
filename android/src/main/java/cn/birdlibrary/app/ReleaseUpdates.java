@@ -25,7 +25,7 @@ import org.xmlpull.v1.XmlPullParser;
 import org.xmlpull.v1.XmlPullParserException;
 
 final class ReleaseUpdates {
-    private static final String REPO = "dafeiwu666/Bird";
+    private static final String REPO = "dafeiwu666/eagle-bird";
     private static final String RELEASES = "https://github.com/" + REPO + "/releases/";
     private static final String RELEASE_API = "https://api.github.com/repos/" + REPO + "/releases/latest";
     private static final int MAX_APK = 64 * 1024 * 1024;
