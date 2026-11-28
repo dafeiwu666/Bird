@@ -3,8 +3,7 @@ package cn.birdlibrary.app;
 import android.widget.*;
 
 final class HelpPage {
-    static final String NOTES = "素材信息可以编辑名称、来源网址、原件直链、备注和来源详情。右下角 ＋ 支持从相册、文件或文件夹导入，长按进度圈移到触点右上方。\n\n"
-            + "Bird 和 Eagle 可以用交换包传输原文件和分类，也可选择更新原件相同的已有素材信息。";
+    static final String NOTES = "修复部分应用的「用其他应用打开」菜单找不到 Bird 的问题。图片、视频和文档可通过 Android 的打开方式或系统分享直接收藏。";
 
     static void firstOpen(MainActivity activity, Runnable after) {
         String current = ReleaseUpdates.installed(activity).versionName;
@@ -36,7 +35,7 @@ final class HelpPage {
         entry(activity, body, "多图编辑", "点主页右下角的画笔选择图片。单点图层编辑一张，点空白切换到全部。长按图片可增减选中的图层。选调色项目后拖动滑块，长按「对比」查看原图。从 Bird 添加图片时可在主页多选，关闭时可保留草稿。");
         entry(activity, body, "工具栏与外观", "工具栏按钮可在主页拖动，避开搜索栏和 ＋。菜单从按钮位置展开。设置中可全屏预览外观并裁剪背景。");
         entry(activity, body, "导入素材与 Eagle 互导", "右下角 ＋ 和工具栏的「导入素材」都可选择相册、文件或整个文件夹。通过「Eagle 互导」导出或导入交换包，导入时可选择是否更新已有素材信息。");
-        entry(activity, body, "通过分享收藏", "从其他应用的 Android 分享菜单选「Bird」即可收藏图片。如果分享内容只有文字或网址，Bird 会按设定的时间窗口匹配图库。");
+        entry(activity, body, "通过分享收藏", "从其他应用的系统分享菜单或「用其他应用打开」选择 Bird，可以收藏图片、视频和文档。如果分享内容只有文字或网址，Bird 会按设定的时间窗口匹配图库。");
         host.addView(ui.scroll(body), new FrameLayout.LayoutParams(-1, -1));
     }
     private static void entry(MainActivity activity, LinearLayout panel, String title, String details) {

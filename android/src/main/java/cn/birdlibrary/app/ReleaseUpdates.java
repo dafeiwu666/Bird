@@ -1,6 +1,7 @@
 package cn.birdlibrary.app;
 
 import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
@@ -107,11 +108,19 @@ final class ReleaseUpdates {
     }
 
     private static void install(MainActivity activity) {
-        Intent intent = new Intent(Intent.ACTION_VIEW).setDataAndType(AssetProvider.UPDATE, AssetProvider.APK)
+        Intent intent = new Intent(Intent.ACTION_INSTALL_PACKAGE, AssetProvider.UPDATE)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         intent.setClipData(ClipData.newRawUri("Bird.apk", AssetProvider.UPDATE));
         try { activity.startActivity(intent); }
-        catch (RuntimeException error) { message(activity, "无法打开系统安装界面", "可通过 GitHub Releases 下载 APK。"); }
+        catch (ActivityNotFoundException unavailable) {
+            intent.setAction(Intent.ACTION_VIEW).setDataAndType(AssetProvider.UPDATE, AssetProvider.APK);
+            try { activity.startActivity(ShareActivity.externalChooser(activity, intent, "打开系统安装器")); }
+            catch (RuntimeException error) { unavailableInstaller(activity); }
+        } catch (RuntimeException error) { unavailableInstaller(activity); }
+    }
+
+    private static void unavailableInstaller(MainActivity activity) {
+        message(activity, "无法打开系统安装界面", "可通过 GitHub Releases 下载 APK。");
     }
 
     private static String latestTag() throws IOException {

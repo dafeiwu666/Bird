@@ -801,7 +801,9 @@ final class Preview {
     }
     private void openFile() {
         Uri uri = AssetProvider.uri(library, item);
-        launch(new Intent(Intent.ACTION_VIEW).setDataAndType(uri, item.optString("mime", "*/*")).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+        Intent view = new Intent(Intent.ACTION_VIEW).setDataAndType(uri, item.optString("mime", "*/*"))
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        launch(ShareActivity.externalChooser(activity, view, "用其他应用打开"));
     }
     private void share() {
         Intent share = new Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_SUBJECT, item.optString("name"));

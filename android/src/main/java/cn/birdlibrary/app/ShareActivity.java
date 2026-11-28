@@ -18,7 +18,8 @@ public final class ShareActivity extends Activity {
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         String action = getIntent().getAction();
-        if (!Intent.ACTION_SEND.equals(action) && !Intent.ACTION_SEND_MULTIPLE.equals(action)) {
+        boolean openFile = Intent.ACTION_VIEW.equals(action);
+        if (!openFile && !Intent.ACTION_SEND.equals(action) && !Intent.ACTION_SEND_MULTIPLE.equals(action)) {
             finish(); return;
         }
         List<Uri> streams;
@@ -31,6 +32,11 @@ public final class ShareActivity extends Activity {
             importStreams(streams);
             return;
         }
+        if (openFile) {
+            message("没有可收藏的文件，请从右下角 ＋ 导入");
+            finish();
+            return;
+        }
         job = state == null ? null : state.getParcelable("job");
         if (job == null) job = buildJob();
         if (!job.getBooleanExtra("before", false) && !job.getBooleanExtra("after", false)) {
@@ -39,6 +45,11 @@ public final class ShareActivity extends Activity {
         requesting = state != null && state.getBoolean("requesting");
         if (GalleryCapture.allowed(this)) startJob();
         else if (!requesting) permissionPrompt();
+    }
+
+    static Intent externalChooser(Context context, Intent intent, CharSequence title) {
+        return Intent.createChooser(intent, title).putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS,
+                new ComponentName[]{new ComponentName(context, ShareActivity.class)});
     }
 
     private void importStreams(List<Uri> streams) {
@@ -71,6 +82,8 @@ public final class ShareActivity extends Activity {
                         db.save(library, "item", item);
                     }
                     count++;
+                } catch (SecurityException error) {
+                    if (firstError == null) firstError = "来源应用未授权读取文件，请保存到本机后导入";
                 } catch (Exception error) {
                     if (firstError == null) firstError = error.getMessage();
                 }
